@@ -1,0 +1,7 @@
+/secrets/
+/dist/
+/cache/
+/cmd/socks-bridge/payload/
+*.syso
+.idea/
+.vscode/

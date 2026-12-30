@@ -1,0 +1,194 @@
+package tor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Runner keeps Tor running.
+type Runner struct {
+	Dir     string // folder with Exe and PluginExe
+	Torrc   string // where to write the configuration
+	Config  Config
+	Log     io.Writer
+	Tracker *Tracker
+
+	exe         string        // used in tests instead of Exe
+	minDelay    time.Duration // pause before the first restart
+	checkPeriod time.Duration // how often to check whether Tor is stuck
+}
+
+const (
+	maxDelay = 5 * time.Minute
+	// After running this long Tor is considered healthy, and the next failure waits the minimum again.
+	stableAfter = 10 * time.Minute
+)
+
+var (
+	errRestart = errors.New("restart requested")
+	errStuck   = errors.New("no progress")
+)
+
+type errExited struct{ state *os.ProcessState }
+
+func (e errExited) Error() string {
+	return fmt.Sprintf("the process exited by itself (%v)", e.state)
+}
+
+// errPrune asks to restart Tor with only the bridges that responded.
+type errPrune struct{ alive []string }
+
+func (e errPrune) Error() string {
+	return fmt.Sprintf("not all bridges respond, keeping the working ones (%d)", len(e.alive))
+}
+
+// Run restarts Tor after failures and on the restart signal. It returns when ctx is canceled
+// and all processes have exited.
+func (r *Runner) Run(ctx context.Context, restart <-chan struct{}) {
+	if r.exe == "" {
+		r.exe = Exe
+	}
+	if r.minDelay == 0 {
+		r.minDelay = 5 * time.Second
+	}
+	if r.checkPeriod == 0 {
+		r.checkPeriod = 5 * time.Second
+	}
+	delay := r.minDelay
+	config := r.Config
+	for {
+		started := time.Now()
+		err := r.once(ctx, restart, config)
+		if ctx.Err() != nil {
+			return
+		}
+		r.logf("Tor stopped: %v", err)
+		var prune errPrune
+		if errors.As(err, &prune) {
+			config.Bridges = prune.alive
+			continue
+		}
+		// On any other start try all bridges again: different ones may be working now.
+		config = r.Config
+		if errors.Is(err, errRestart) {
+			delay = r.minDelay
+			continue
+		}
+		if time.Since(started) > stableAfter {
+			delay = r.minDelay
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-restart:
+			delay = r.minDelay
+		case <-time.After(delay):
+			delay = min(delay*2, maxDelay)
+		}
+	}
+}
+
+// once starts Tor and waits for it to exit, stopping it if necessary.
+func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Config) error {
+	r.Tracker.Reset(time.Now())
+	torrc, err := config.Torrc()
+	if err == nil {
+		err = os.WriteFile(r.Torrc, []byte(torrc), 0o600)
+	}
+	if err != nil {
+		r.Tracker.Warn(err.Error())
+		return err
+	}
+	out := &lineWriter{line: func(s string) {
+		if r.Tracker.Line(s, time.Now()) {
+			fmt.Fprintln(r.Log, s)
+		}
+	}}
+	cmd := exec.Command(filepath.Join(r.Dir, r.exe), "-f", r.Torrc)
+	cmd.Dir = r.Dir
+	cmd.Stdout, cmd.Stderr = out, out
+	// If lyrebird outlives Tor, it must not hold the output open forever.
+	cmd.WaitDelay = 5 * time.Second
+	kill, err := startGroup(cmd)
+	if err != nil {
+		// The most likely cause: an antivirus deleted the file. This must be visible in the program's window.
+		r.Tracker.Warn(err.Error())
+		return err
+	}
+	exited := make(chan struct{})
+	go func() { cmd.Wait(); close(exited) }()
+
+	reason := func() error {
+		check := time.NewTicker(r.checkPeriod)
+		defer check.Stop()
+		for {
+			select {
+			case <-exited:
+				return errExited{cmd.ProcessState}
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-restart:
+				return errRestart
+			case <-check.C:
+				now := time.Now()
+				if alive := r.Tracker.Alive(config.Bridges, now); alive != nil {
+					return errPrune{alive}
+				}
+				if r.Tracker.Stuck(now) {
+					return errStuck
+				}
+			}
+		}
+	}()
+	if _, self := reason.(errExited); !self {
+		if err := Halt(config.DataDir); err != nil {
+			r.logf("failed to stop cleanly: %v", err)
+		} else {
+			select {
+			case <-exited:
+			case <-time.After(haltTimeout):
+			}
+		}
+	}
+	kill()
+	<-exited
+	return reason
+}
+
+func (r *Runner) logf(format string, args ...any) {
+	fmt.Fprintf(r.Log, time.Now().Format("Jan 02 15:04:05.000")+" [service] "+format+"\n", args...)
+}
+
+// lineWriter collects process output into lines.
+type lineWriter struct {
+	mu   sync.Mutex
+	buf  []byte
+	line func(string)
+}
+
+const maxLine = 64 << 10
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 && len(w.buf) < maxLine {
+			return len(p), nil
+		}
+		if i < 0 {
+			i = len(w.buf) - 1
+		}
+		w.line(string(bytes.TrimRight(w.buf[:i+1], "\r\n")))
+		w.buf = w.buf[i+1:]
+	}
+}

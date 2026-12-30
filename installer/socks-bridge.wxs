@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Windows installs and where. Built by build.sh: wixl makes an MSI from this file, then the tables
+     from dialogs.sql and service.sql are added. Do not put Russian text here: wixl loses it, it belongs in *.sql. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Socks Bridge" Manufacturer="Socks Bridge" Version="$(var.Version)" Language="1049"
+           UpgradeCode="9B0C6E0E-6D0A-4E0B-8C39-2F6B0B5A7D41">
+    <Package InstallerVersion="500" InstallScope="perMachine" Compressed="yes"/>
+    <Media Id="1" Cabinet="files.cab" EmbedCab="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed."/>
+
+    <Icon Id="icon.ico" SourceFile="icon/icon.ico"/>
+    <Binary Id="icon" SourceFile="icon/icon.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="icon.ico"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="APP" Name="SocksBridge">
+          <Component Id="Program" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A01" Win64="yes">
+            <File Id="Exe" Name="socks-bridge.exe" Source="dist/socks-bridge.exe" KeyPath="yes"/>
+            <ServiceInstall Id="Service" Name="SocksBridge" DisplayName="Socks Bridge" Type="ownProcess" Start="auto"
+                            ErrorControl="normal" Account="NT AUTHORITY\LocalService"/>
+            <ServiceControl Id="Service" Name="SocksBridge" Start="install" Stop="both" Remove="uninstall" Wait="yes"/>
+          </Component>
+          <Component Id="Tor" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A02" Win64="yes">
+            <File Id="TorExe" Name="tor.exe" Source="dist/tor/tor.exe" KeyPath="yes"/>
+          </Component>
+          <Component Id="Lyrebird" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A03" Win64="yes">
+            <File Id="LyrebirdExe" Name="lyrebird.exe" Source="dist/tor/lyrebird.exe" KeyPath="yes"/>
+          </Component>
+        </Directory>
+      </Directory>
+
+      <!-- Permissions for these folders are set by service.sql. -->
+      <Directory Id="CommonAppDataFolder">
+        <Directory Id="DATA" Name="SocksBridge">
+          <Component Id="Data" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A04" Win64="yes">
+            <CreateFolder/>
+          </Component>
+          <Directory Id="PRIVATE" Name="private">
+            <Component Id="Private" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A05" Win64="yes">
+              <CreateFolder/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="Shortcut" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A06" Win64="yes">
+          <Shortcut Id="Shortcut" Name="Socks Bridge" Target="[APP]socks-bridge.exe"/>
+          <!-- Tray icon: started when any user signs in. -->
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run" Name="SocksBridge"
+                         Type="string" Value="&quot;[APP]socks-bridge.exe&quot; tray" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="Program"/>
+      <ComponentRef Id="Tor"/>
+      <ComponentRef Id="Lyrebird"/>
+      <ComponentRef Id="Data"/>
+      <ComponentRef Id="Private"/>
+      <ComponentRef Id="Shortcut"/>
+    </Feature>
+  </Product>
+</Wix>

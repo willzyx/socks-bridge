@@ -8,7 +8,7 @@
 //	socks-bridge.exe tray        icon next to the clock, Windows starts it at sign-in
 //	socks-bridge.exe quit        close the window and the icon, called by the installer
 //	socks-bridge.exe recovery    tell Windows to restart the service after a failure, called by the installer
-//	socks-bridge.exe cleanup     erase the address and all data, called by the installer on removal
+//	socks-bridge.exe cleanup     erase the address and all data, called by the installer on removal and rollback
 //
 // Windows runs this same program as the service.
 package main

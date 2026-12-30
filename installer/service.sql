@@ -25,6 +25,21 @@ INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES 
 INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('Cleanup', 3154, 'Exe', 'cleanup');
 INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('Cleanup', 'REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE', 2100);
 
+-- The same when a new install is cancelled or fails after the service has already created the address.
+-- Rolling back an upgrade must keep the address. Rollback runs in reverse order, hence a number between
+-- installing the files (4000) and starting the service (5900): the service is already stopped, the program is still there.
+INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('Undo', 3410, 'Exe', 'cleanup');
+INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('Undo', 'NOT Installed AND NOT WIX_UPGRADE_DETECTED', 5870);
+
+-- An upgrade installs the new version over the old one and removes the old one last, so a cancelled or failed upgrade
+-- leaves the old version working. This relies on the component GUIDs in socks-bridge.wxs never changing.
+-- By default the old version is removed first and is not brought back. Removing it right after InstallInitialize is no better:
+-- rollback recreates the service without its SID and restart settings, it cannot read its key and the installer hangs.
+UPDATE `InstallExecuteSequence` SET `Sequence`=6501 WHERE `Action`='RemoveExistingProducts';
+INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('InstallExecute', 6500);
+-- "a" instead of the default "o": always replace the files. tor.exe and lyrebird.exe have no version to compare.
+INSERT INTO `Property` (`Property`, `Value`) VALUES ('REINSTALLMODE', 'amus');
+
 -- After an install or upgrade show the window with the address, no longer with administrator rights.
 INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('Open', 210, 'Exe', 'installed');
 INSERT INTO `InstallUISequence` (`Action`, `Condition`, `Sequence`) VALUES ('Open', 'NOT Installed', 1310);

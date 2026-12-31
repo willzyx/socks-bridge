@@ -108,6 +108,17 @@ func TestRunRestartsOnSignal(t *testing.T) {
 	}
 }
 
+func TestRunTakesNewBridges(t *testing.T) {
+	dir, r, restart, _ := startFake(t, "exec sleep 60\n", 10*time.Millisecond)
+	waitFor(t, "first start", func() bool { return len(pids(dir, "starts")) == 1 })
+	r.SetBridges([]string{webtunnel})
+	restart <- struct{}{}
+	waitFor(t, "second start", func() bool { return len(pids(dir, "starts")) == 2 })
+	if s, _ := os.ReadFile(r.Torrc); !strings.Contains(string(s), webtunnel) || strings.Contains(string(s), obfs4) {
+		t.Errorf("wrong bridges:\n%s", s)
+	}
+}
+
 func TestRunSignalCutsPause(t *testing.T) {
 	dir, _, restart, _ := startFake(t, "exit 0\n", time.Hour)
 	waitFor(t, "first start", func() bool { return len(pids(dir, "starts")) == 1 })

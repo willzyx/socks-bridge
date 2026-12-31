@@ -8,6 +8,8 @@ import _ "embed"
 var (
 	//go:embed payload/bridges.txt
 	embeddedBridges string
+	//go:embed payload/bridges.key
+	bridgeListKeys string
 	//go:embed payload/client.pub
 	clientPublicKey string
 )

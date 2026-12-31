@@ -21,7 +21,8 @@ type paths struct {
 	torData string
 	torrc   string
 	log     string
-	bridges string // optional file: replaces the embedded list of bridges
+	bridges string // optional file: replaces all other lists of bridges
+	sent    string // the last list of bridges from the owner, signed and encrypted
 }
 
 func findPaths() (paths, error) {
@@ -46,5 +47,6 @@ func findPaths() (paths, error) {
 		torrc:   filepath.Join(private, "torrc"),
 		log:     filepath.Join(private, "socks-bridge.log"),
 		bridges: filepath.Join(private, "bridges.txt"),
+		sent:    filepath.Join(private, "bridges-sent.txt"),
 	}, nil
 }

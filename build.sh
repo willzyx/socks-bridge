@@ -8,7 +8,6 @@ TOR_FILE=tor-expert-bundle-windows-x86_64-$TOR_VERSION.tar.gz
 TOR_URL=https://dist.torproject.org/torbrowser/$TOR_VERSION/$TOR_FILE
 # Tor Browser Developers (signing key), https://support.torproject.org/tbb/how-to-verify-signature/
 TOR_KEY=EF6E286DDA85EA2A4BA7DE684E2C6E8793298290
-BRIDGES_URL=https://bridges.torproject.org/moat/circumvention/settings
 WINRES=github.com/tc-hib/go-winres@v0.3.3
 PAYLOAD=cmd/socks-bridge/payload
 
@@ -39,12 +38,12 @@ tar -xzf "cache/$TOR_FILE" -C dist/tor --strip-components=1 tor/tor.exe
 tar -xzf "cache/$TOR_FILE" -C dist/tor --strip-components=2 tor/pluggable_transports/lyrebird.exe
 
 echo "== Bridges for Russia"
-curl -fsS --retry 3 --max-time 60 -H 'Content-Type: application/vnd.api+json' -d '{"country":"ru"}' "$BRIDGES_URL" |
-  jq -er '.settings[].bridges.bridge_strings[]' >"$PAYLOAD/bridges.txt"
+./bridges.sh >"$PAYLOAD/bridges.txt"
 
 echo "== Client key"
 [ -f secrets/client.key ] || go run ./cmd/keygen -dir secrets
 cp secrets/client.pub "$PAYLOAD/client.pub"
+go run ./cmd/seal -dir secrets -keys >"$PAYLOAD/bridges.key"
 
 echo "== Checks"
 run() { # name, command...: the output is shown in full, and only on failure
@@ -53,7 +52,7 @@ run() { # name, command...: the output is shown in full, and only on failure
 }
 pids=()
 run "tests" env BRIDGES_FILE="$PWD/$PAYLOAD/bridges.txt" go test ./internal/... & pids+=($!)
-run "vet for Linux" go vet ./internal/... ./cmd/keygen ./cmd/check & pids+=($!)
+run "vet for Linux" go vet ./internal/... ./cmd/keygen ./cmd/check ./cmd/seal & pids+=($!)
 run "vet for Windows" env GOOS=windows GOARCH=amd64 go vet ./... & pids+=($!)
 run "version info" go run "$WINRES" make --in cmd/socks-bridge/winres.json --arch amd64 --out cmd/socks-bridge/rsrc \
   --product-version "$V" --file-version "$V" & pids+=($!)

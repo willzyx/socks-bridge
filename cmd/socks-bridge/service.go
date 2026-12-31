@@ -11,11 +11,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
 
+	"socks-bridge/internal/bridgelist"
 	"socks-bridge/internal/clientauth"
 	"socks-bridge/internal/logfile"
 	"socks-bridge/internal/onionkey"
@@ -27,6 +29,10 @@ import (
 const (
 	maxLogSize  = 1 << 20
 	statusCheck = 2 * time.Second
+
+	// How often to look for a new list of bridges from the owner: while everything works and while it does not.
+	bridgesPeriod = 6 * time.Hour
+	bridgesHurry  = 15 * time.Minute
 )
 
 type service struct{}
@@ -70,6 +76,8 @@ type app struct {
 	log      *logfile.File
 	listener net.Listener
 	tracker  *tor.Tracker
+	runner   *tor.Runner
+	sent     bridgelist.Updater
 	traffic  proxy.Traffic
 
 	restart chan struct{}
@@ -91,6 +99,7 @@ func startApp() (*app, error) {
 		paths:   p,
 		log:     log,
 		tracker: &tor.Tracker{},
+		sent:    bridgelist.Updater{Keys: bridgeListKeys, Path: p.sent, Sources: bridgelist.Sources},
 		restart: make(chan struct{}, 1),
 		failed:  make(chan error, 1),
 	}
@@ -149,9 +158,10 @@ func (a *app) start() (err error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	go func() { a.failed <- proxy.Serve(a.listener, &a.traffic) }()
-	runner := &tor.Runner{Dir: a.paths.program, Torrc: a.paths.torrc, Config: config, Log: a.log, Tracker: a.tracker}
-	a.wg.Go(func() { runner.Run(ctx, a.restart) })
+	a.runner = &tor.Runner{Dir: a.paths.program, Torrc: a.paths.torrc, Config: config, Log: a.log, Tracker: a.tracker}
+	a.wg.Go(func() { a.runner.Run(ctx, a.restart) })
 	a.wg.Go(func() { a.reportStatus(ctx) })
+	a.wg.Go(func() { a.watchBridges(ctx) })
 	return nil
 }
 
@@ -175,13 +185,69 @@ func (a *app) suspend() {
 // resume starts Tor again: old connections do not survive sleep.
 func (a *app) resume() {
 	a.logf("the computer woke up")
+	a.restartTor()
+}
+
+func (a *app) restartTor() {
 	select {
 	case a.restart <- struct{}{}:
 	default: // a restart is already requested
 	}
 }
 
-// loadBridges takes the list from bridges.txt if an administrator put it there, otherwise the embedded one.
+// watchBridges looks for new bridges from the owner until ctx is canceled.
+func (a *app) watchBridges(ctx context.Context) {
+	tick := time.NewTicker(bridgesHurry)
+	defer tick.Stop()
+	var checked time.Time // when the list was last downloaded
+	var reported string
+	for {
+		if !a.ready() || time.Since(checked) >= bridgesPeriod {
+			updated, err := a.sent.Update(ctx)
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err != nil:
+				// The same failure may repeat for weeks, once in the log is enough.
+				if reported != err.Error() {
+					reported = err.Error()
+					a.logf("cannot get the list of bridges from the owner: %v", err)
+				}
+			default:
+				checked, reported = time.Now(), ""
+				if updated {
+					a.logf("new list of bridges from the owner")
+					a.useBridges()
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (a *app) ready() bool { return a.tracker.State(time.Now()).Phase == tor.Ready }
+
+// useBridges gives Tor the lists that are in the files now.
+func (a *app) useBridges() {
+	bridges, err := a.loadBridges()
+	if err != nil {
+		a.logf("the new bridges are not usable: %v", err)
+		return
+	}
+	a.runner.SetBridges(bridges)
+	// A working connection is worth more than new bridges: they will be needed when it breaks, and then Tor is
+	// started anew anyway.
+	if !a.ready() {
+		a.restartTor()
+	}
+}
+
+// loadBridges takes the list from bridges.txt if an administrator put it there, otherwise the one from the owner
+// together with the embedded one.
 func (a *app) loadBridges() ([]string, error) {
 	data, err := os.ReadFile(a.paths.bridges)
 	if err == nil {
@@ -192,9 +258,15 @@ func (a *app) loadBridges() ([]string, error) {
 		}
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
-		a.logf("%s is not usable, using the embedded bridges: %v", a.paths.bridges, err)
+		a.logf("%s is not usable, ignoring it: %v", a.paths.bridges, err)
 	}
-	return tor.ParseBridges(embeddedBridges)
+	sent, err := a.sent.Saved()
+	if err == nil {
+		a.logf("using the bridges sent by the owner on %s: %d", sent.Date.Local().Format(time.DateTime), len(sent.Bridges))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		a.logf("%s is not usable: %v", a.paths.sent, err)
+	}
+	return tor.ParseBridges(strings.Join(sent.Bridges, "\n") + "\n" + embeddedBridges)
 }
 
 func (a *app) status(now time.Time) status.Status {

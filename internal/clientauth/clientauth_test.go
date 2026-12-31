@@ -65,3 +65,28 @@ func TestRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestDerive(t *testing.T) {
+	private, public, err := Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	derive := func(private, label string) string {
+		t.Helper()
+		secret, err := Derive(private, label, 32)
+		if err != nil || len(secret) != 32 {
+			t.Fatalf("Derive: %d bytes, %v", len(secret), err)
+		}
+		return string(secret)
+	}
+	one := derive(private, "one")
+	if one != derive(private+"\n", "one") {
+		t.Error("the same label gives different secrets")
+	}
+	if one == derive(private, "two") || one == derive(public, "one") {
+		t.Error("different labels or keys give the same secret")
+	}
+	if _, err := Derive("garbage", "one", 32); err == nil {
+		t.Error("accepted garbage instead of a key")
+	}
+}

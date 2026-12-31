@@ -21,6 +21,8 @@ type Runner struct {
 	Log     io.Writer
 	Tracker *Tracker
 
+	mu sync.Mutex // guards Config.Bridges
+
 	exe         string        // used in tests instead of Exe
 	minDelay    time.Duration // pause before the first restart
 	checkPeriod time.Duration // how often to ask Tor about its state
@@ -52,6 +54,19 @@ func (e errPrune) Error() string {
 	return fmt.Sprintf("not all bridges respond, keeping the working ones (%d)", len(e.alive))
 }
 
+// SetBridges replaces the list of bridges. The running Tor keeps the old ones until it is started anew.
+func (r *Runner) SetBridges(bridges []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Config.Bridges = bridges
+}
+
+func (r *Runner) config() Config {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Config
+}
+
 // Run restarts Tor after failures and on the restart signal. It returns when ctx is canceled
 // and all processes have exited.
 func (r *Runner) Run(ctx context.Context, restart <-chan struct{}) {
@@ -65,7 +80,7 @@ func (r *Runner) Run(ctx context.Context, restart <-chan struct{}) {
 		r.checkPeriod = 2 * time.Second
 	}
 	delay := r.minDelay
-	config := r.Config
+	config := r.config()
 	for {
 		started := time.Now()
 		err := r.once(ctx, restart, config)
@@ -78,8 +93,9 @@ func (r *Runner) Run(ctx context.Context, restart <-chan struct{}) {
 			config.Bridges = prune.alive
 			continue
 		}
-		// On any other start try all bridges again: different ones may be working now.
-		config = r.Config
+		// On any other start try all bridges again: different ones may be working now, and SetBridges may
+		// have brought new ones.
+		config = r.config()
 		if errors.Is(err, errRestart) {
 			delay = r.minDelay
 			continue

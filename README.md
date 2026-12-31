@@ -51,6 +51,19 @@ go run ./cmd/check -address ADDRESS.onion 192.168.1.1:80 127.0.0.1:445
 
 The first line must show the home internet address, the second a different address (the Tor exit), and the listed hosts must be closed. `curl` will not do here: it does not support two SOCKS proxies in a row and silently bypasses the home computer.
 
+## Sending new bridges
+
+Bridges get blocked over time. New ones can be sent to all installed programs at once, even if they have no connection anymore:
+
+```
+./publish.sh            # fresh bridges for Russia, different every day
+./publish.sh list.txt   # your own list, one bridge per line, for example from @GetBridgesBot in Telegram
+```
+
+The script puts the list into the `bridges` branch of this repository on GitHub, encrypted and signed with keys derived from `secrets/client.key`. The new list replaces the previous one. The programs download it directly, not through Tor: about every 6 hours, and every 15 minutes while there is no connection. They use the bridges from it together with the embedded ones and ignore lists with a wrong signature or older than the one they already have. A working connection is not interrupted, the new bridges are used the next time Tor starts.
+
+Anyone who has the installer can decrypt the list, but cannot create one.
+
 ## On the Windows computer
 
 | Path | What it is |
@@ -60,10 +73,12 @@ The first line must show the home internet address, the second a different addre
 | icon next to the clock | in color when connected; a click opens the window. Starts at Windows sign-in |
 | `C:\ProgramData\SocksBridge\status.json` | address, status, connection and traffic counters; readable by everyone |
 | `C:\ProgramData\SocksBridge\private\` | address key, `torrc`, the `socks-bridge.log` log; available to the service and administrators |
-| `C:\ProgramData\SocksBridge\private\bridges.txt` | optional: your own list of bridges instead of the embedded one, one per line. Restart the `SocksBridge` service after replacing it |
+| `C:\ProgramData\SocksBridge\private\bridges.txt` | optional: your own list of bridges instead of the embedded and the sent ones, one per line. Restart the `SocksBridge` service after replacing it |
+| `C:\ProgramData\SocksBridge\private\bridges-sent.txt` | the last list sent with `publish.sh`, as it was downloaded |
 
 ## Limitations
 
+- New bridges are downloaded from GitHub. If it is blocked where the home computer is, they will not arrive.
 - TCP only. Calls and QUIC, if you need them, will not go through the home computer.
 - If the home computer suddenly loses power or Tor on it crashes, an already connected client may keep trying the old route for several more minutes (over 10 with Snowflake). Restarting Tor on the client helps. On a normal shutdown, restart, sleep or upgrade the program warns the network in advance, and the client usually recovers by itself within 1–2 minutes (with Snowflake the warning does not always get through).
 - The clock on the home computer must be correct. Otherwise obfs4 bridges do not work, and after the clock is moved back Tor servers may reject the address for up to a day.

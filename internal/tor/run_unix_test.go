@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -137,8 +138,8 @@ func TestRunRestartsStuck(t *testing.T) {
 		data, _ := os.ReadFile(r.Torrc)
 		return string(data)
 	}
-	tr.Line("Dec 30 12:00:01.000 [notice] Bootstrapped 15% (handshake_done): x", time.Now().Add(-time.Hour))
-	tr.Line("Dec 30 12:00:01.000 [notice] new bridge descriptor 'x' (fresh): $"+strings.Fields(obfs4)[2]+"~x", time.Now().Add(-time.Hour))
+	tr.BridgeKnown(fingerprint(obfs4))
+	tr.Seen(Report{Progress: 15}, time.Now().Add(-time.Hour))
 	waitFor(t, "start with one bridge", func() bool { return len(pids(dir, "starts")) == 3 })
 	if s := torrc(); strings.Contains(s, webtunnel) || !strings.Contains(s, obfs4) {
 		t.Errorf("wrong bridges:\n%s", s)
@@ -157,14 +158,84 @@ func testConfig(bridges ...string) Config {
 func TestStopKillsPlugin(t *testing.T) {
 	dir, r, _, stop := startFake(t, `sleep 60 &
 echo $! > plugin
-echo "Dec 30 12:00:01.000 [notice] Bootstrapped 30% (x): y"
+echo "Dec 30 12:00:01.000 [warn] x"
 wait
 `, 10*time.Millisecond)
-	waitFor(t, "status from the log", func() bool { return r.Tracker.State(time.Now()).Progress == 30 })
+	waitFor(t, "warning from the log", func() bool { return r.Tracker.State(time.Now()).Warning == "x" })
 	stop()
 	for _, file := range []string{"starts", "plugin"} {
 		for _, pid := range pids(dir, file) {
 			waitFor(t, file+": process exited", func() bool { return gone(pid) })
 		}
+	}
+}
+
+// withControl prepares a folder for a fake Tor that creates the control port files itself, a little later than it starts.
+func withControl(t *testing.T, f *fakeControl) (r *Runner, stop func()) {
+	t.Helper()
+	dir, data := t.TempDir(), t.TempDir()
+	body := "#!/bin/sh\necho $$ >> starts\nls " + data + " > found\nsleep 0.1\ncp " + f.dir + "/* " + data + "\nexec sleep 60\n"
+	if err := os.WriteFile(filepath.Join(dir, "fake"), []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Left over from a Tor that was killed.
+	for _, file := range []string{controlPortFile, cookieFile} {
+		os.WriteFile(filepath.Join(data, file), []byte("PORT=127.0.0.1:1"), 0o600)
+	}
+	config := testConfig(webtunnel, obfs4)
+	config.DataDir = data
+	r = &Runner{Dir: dir, Torrc: filepath.Join(dir, "torrc"), Config: config, Log: &safeBuffer{},
+		Tracker: &Tracker{}, exe: "fake", minDelay: 10 * time.Millisecond, checkPeriod: 20 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx, nil); close(done) }()
+	stop = func() { cancel(); <-done }
+	t.Cleanup(stop)
+	return
+}
+
+func TestRunFollowsControlPort(t *testing.T) {
+	t.Parallel()
+	f := newFakeControl(t, map[string]string{question: about("45", "up", "1000")})
+	r, stop := withControl(t, f)
+	state := func() State { return r.Tracker.State(time.Now()) }
+	waitFor(t, "progress", func() bool { return state().Progress == 45 })
+	if found, err := os.ReadFile(filepath.Join(r.Dir, "found")); err != nil || len(found) != 0 {
+		t.Errorf("Tor found old files: %q, %v", found, err)
+	}
+	f.reply(question, uploadedEvent+about("100", "up", "1000", introCircuit))
+	waitFor(t, "publication", func() bool { return state().Phase == Ready })
+	waitFor(t, "the state in the log", func() bool { return strings.Contains(r.Log.(*safeBuffer).String(), "state: ready") })
+
+	f.reply(question, about("100", "up", "1000"))
+	was := f.drop()
+	r.Tracker.Published(time.Now().Add(-3 * time.Minute)) // not long enough for a restart
+	waitFor(t, "a new connection", func() bool { return f.drop() > was })
+	waitFor(t, "loss of connection", func() bool { return state().Phase == Lost })
+	f.reply(question, about("100", "up", "1000", introCircuit))
+	waitFor(t, "recovery", func() bool { return state().Phase == Ready })
+
+	if n := len(pids(r.Dir, "starts")); n != 1 {
+		t.Errorf("%d starts, want 1", n)
+	}
+	stop()
+	if got := f.commands(); got[len(got)-1] != "SIGNAL HALT" {
+		t.Errorf("last command %q", got[len(got)-1])
+	}
+}
+
+// A hung Tor must not delay the stop of the service: Windows does not wait long.
+func TestRunStopsHungTor(t *testing.T) {
+	t.Parallel()
+	f := newFakeControl(t, map[string]string{question: silence, "RESETCONF HiddenServiceDir HiddenServicePort": silence})
+	r, stop := withControl(t, f)
+	waitFor(t, "the question", func() bool { return slices.Contains(f.commands(), question) })
+	started := time.Now()
+	stop()
+	if d := time.Since(started); d > haltTimeout+time.Second {
+		t.Errorf("stopped only after %v", d)
+	}
+	if pid := pids(r.Dir, "starts")[0]; !gone(pid) {
+		t.Errorf("process %d is still there", pid)
 	}
 }

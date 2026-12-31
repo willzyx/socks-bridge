@@ -19,7 +19,7 @@ import (
 //	set SHOW_WINDOW=ready
 //	window.exe -test.run ShowWindow
 //
-// States: installed, connecting, publishing, ready, failed, warning. If several are listed,
+// States: installed, connecting, publishing, ready, lost, failed, warning. If several are listed,
 // separated by commas, the window switches between them every three seconds.
 func TestShowWindow(t *testing.T) {
 	list := os.Getenv("SHOW_WINDOW")
@@ -31,6 +31,7 @@ func TestShowWindow(t *testing.T) {
 		"connecting": {Phase: tor.Connecting, Progress: 45},
 		"publishing": {Phase: tor.Publishing, Progress: 100},
 		"ready":      {Phase: tor.Ready, Progress: 100, Open: 3, Bytes: 13 << 20},
+		"lost":       {Phase: tor.Lost, Progress: 100},
 		"failed":     {},
 		"warning": {Phase: tor.Connecting, Progress: 10, Warning: "Proxy Client: unable to connect OR connection " +
 			"(handshaking (proxy)) with 192.0.2.10:443 ID=<none> RSA_ID=0123456789ABCDEF0123456789ABCDEF01234567 (\"general SOCKS server failure\")"},

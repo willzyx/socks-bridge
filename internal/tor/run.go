@@ -23,13 +23,15 @@ type Runner struct {
 
 	exe         string        // used in tests instead of Exe
 	minDelay    time.Duration // pause before the first restart
-	checkPeriod time.Duration // how often to check whether Tor is stuck
+	checkPeriod time.Duration // how often to ask Tor about its state
 }
 
 const (
 	maxDelay = 5 * time.Minute
 	// After running this long Tor is considered healthy, and the next failure waits the minimum again.
 	stableAfter = 10 * time.Minute
+	// Without the control port the state is unknown. Right after the start this is normal, later it is a failure.
+	silenceAllowed = 30 * time.Second
 )
 
 var (
@@ -60,7 +62,7 @@ func (r *Runner) Run(ctx context.Context, restart <-chan struct{}) {
 		r.minDelay = 5 * time.Second
 	}
 	if r.checkPeriod == 0 {
-		r.checkPeriod = 5 * time.Second
+		r.checkPeriod = 2 * time.Second
 	}
 	delay := r.minDelay
 	config := r.Config
@@ -107,8 +109,13 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 		r.Tracker.Warn(err.Error())
 		return err
 	}
+	// Tor deletes these files itself, but not when it is killed. The old port may already belong to another
+	// program. And Tor will not start if it cannot replace the cookie because we are reading the old one.
+	for _, file := range []string{controlPortFile, cookieFile} {
+		os.Remove(filepath.Join(config.DataDir, file))
+	}
 	out := &lineWriter{line: func(s string) {
-		if r.Tracker.Line(s, time.Now()) {
+		if r.Tracker.Line(s) {
 			fmt.Fprintln(r.Log, s)
 		}
 	}}
@@ -125,10 +132,14 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 	}
 	exited := make(chan struct{})
 	go func() { cmd.Wait(); close(exited) }()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	watched := make(chan struct{})
+	go func() { r.watch(watchCtx, config); close(watched) }()
 
 	reason := func() error {
 		check := time.NewTicker(r.checkPeriod)
 		defer check.Stop()
+		phase := Connecting
 		for {
 			select {
 			case <-exited:
@@ -139,6 +150,10 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 				return errRestart
 			case <-check.C:
 				now := time.Now()
+				if s := r.Tracker.State(now); s.Phase != phase {
+					phase = s.Phase
+					r.logf("state: %s", phase)
+				}
 				if alive := r.Tracker.Alive(config.Bridges, now); alive != nil {
 					return errPrune{alive}
 				}
@@ -148,6 +163,9 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 			}
 		}
 	}()
+	// After this the tracker belongs to the next start.
+	stopWatch()
+	<-watched
 	if _, self := reason.(errExited); !self {
 		if err := Halt(config.DataDir); err != nil {
 			r.logf("failed to stop cleanly: %v", err)
@@ -161,6 +179,49 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 	kill()
 	<-exited
 	return reason
+}
+
+// watch keeps asking Tor about its state and passes the replies to the tracker until ctx is canceled.
+func (r *Runner) watch(ctx context.Context, config Config) {
+	var c *control
+	defer func() {
+		if c != nil {
+			c.close()
+		}
+	}()
+	replied, reported := time.Now(), false
+	for {
+		var err error
+		if c == nil {
+			if c, err = connect(ctx, config.DataDir, replyTimeout); err == nil {
+				err = c.follow(r.Tracker)
+			}
+		}
+		if err == nil {
+			err = c.poll(r.Tracker, config.Bridges)
+		}
+		pause := r.checkPeriod
+		if err == nil {
+			replied, reported = time.Now(), false
+		} else {
+			if c != nil {
+				c.close()
+				c = nil
+			}
+			// Connect as early as possible, so as not to miss the publication of the address.
+			pause /= 4
+			if ctx.Err() == nil && !reported && time.Since(replied) > silenceAllowed {
+				reported = true
+				r.logf("no reply on the control port: %v", err)
+				r.Tracker.Warn("no reply on the control port: " + err.Error())
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pause):
+		}
+	}
 }
 
 func (r *Runner) logf(format string, args ...any) {

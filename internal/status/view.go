@@ -56,6 +56,12 @@ func (s Status) View(now time.Time) View {
 			Text:  "Подключение установлено, адрес начнёт работать через минуту-две.",
 			Bar:   Bar{Busy: true},
 		}
+	case s.Phase == tor.Lost:
+		v = View{
+			Title: "Нет связи",
+			Text:  "Проверьте, работает ли интернет на этом компьютере. Программа подключится сама.",
+			Bar:   Bar{Busy: true},
+		}
 	default:
 		v = View{
 			Title: fmt.Sprintf("Подключается: %d%%", s.Progress),

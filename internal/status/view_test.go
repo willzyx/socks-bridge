@@ -23,6 +23,8 @@ func TestView(t *testing.T) {
 			"Подключается: 0%", "до получаса", "Версия 1.2\nПоследнее предупреждение: clock skew", Bar{}},
 		"publishing": {Status{Phase: tor.Publishing, Progress: 100, Updated: now},
 			"Почти готово", "минуту-две", "Версия 1.2", Bar{Busy: true}},
+		"lost": {Status{Phase: tor.Lost, Progress: 100, Updated: now},
+			"Нет связи", "подключится сама", "Версия 1.2", Bar{Busy: true}},
 		"ready": {Status{Warning: "old", Phase: tor.Ready, Progress: 100, Updated: now, Open: 3, Bytes: 5 << 20},
 			"Подключено", "Всё работает", "Версия 1.2", Bar{Percent: 100}},
 		"hung": {Status{Phase: tor.Ready, Updated: now.Add(-time.Hour)},

@@ -55,13 +55,12 @@ func (c Config) Torrc() (string, error) {
 	line("ClientOnly 1")
 	line("AvoidDiskWrites 1")
 	line("DataDirectory %s", c.DataDir)
-	// The control port is needed only for a clean stop (Halt). The password is in DataDirectory.
+	// Through the control port we learn the state of Tor and stop it cleanly. The password is in DataDirectory.
 	line("ControlPort auto")
 	line("ControlPortWriteToFile %s", filepath.Join(c.DataDir, controlPortFile))
 	line("CookieAuthentication 1")
 	line("CookieAuthFile %s", filepath.Join(c.DataDir, cookieFile))
-	// Of the detailed messages only [rend] ones are needed: they show that the address is published.
-	line("Log [rend]info notice stdout")
+	line("Log notice stdout")
 	line("HiddenServiceDir %s", c.OnionDir)
 	line("HiddenServicePort %d %s", Port, c.Proxy)
 	line("UseBridges 1")

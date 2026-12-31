@@ -3,7 +3,6 @@ package tor
 import (
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,13 +15,28 @@ const (
 	Connecting Phase = "connecting" // connecting to the Tor network
 	Publishing Phase = "publishing" // connected, but the address is not published yet
 	Ready      Phase = "ready"      // the address is published, ready for connections
+	Lost       Phase = "lost"       // was ready, but the connection is gone
 )
 
 const (
-	// Tor republishes the address every 1-2 hours. If that has not happened for a long time, there is no connection.
+	// Tor republishes the address every 1-2 hours. If that has not happened for a long time, the address may not work.
 	publishExpires = 2*time.Hour + 15*time.Minute
+	// How long to do without circuits before saying that the connection is lost: Tor may be just replacing them.
+	lostAfter = time.Minute
+	// After such a silence it is unclear whether the connection is alive. Usually something arrives every few
+	// seconds even without clients: bridges send padding.
+	doubtAfter = 30 * time.Second
+	// After such a silence circuits do not count, even if Tor considers them ready. Snowflake keeps a dead
+	// connection open for 20 minutes, and all that time Tor suspects nothing.
+	silentAfter = time.Minute
+	// Everything that comes from bridges consists of cells, and they are not smaller than this. Less than that is
+	// lyrebird itself refusing to connect: Tor counts these bytes too, and they come even without a network.
+	cellSize = 512
 	// How long to wait for any progress before restarting Tor.
 	stuckAfter = 30 * time.Minute
+	// The same after the connection is lost. Tor tries a bridge that stopped responding again only after 10 minutes
+	// or more, even if the network was gone for a minute. A restarted Tor tries at once and connects in under a minute.
+	recoverAfter = 5 * time.Minute
 	// At this percentage Tor has connected to some bridge for the first time (handshake_done).
 	bridgeConnected = 15
 	// How long to wait for the other bridges after that.
@@ -36,12 +50,26 @@ type State struct {
 	Warning  string // last Tor warning since the start
 }
 
-// Tracker follows the state through Tor's log.
+// Report is what Tor replies about itself.
+type Report struct {
+	Progress int   // connection percentage
+	Circuit  bool  // there is a circuit that accepts clients
+	Live     bool  // Tor itself has not noticed that the network is gone. It notices only when it needs a new circuit
+	Received int64 // bytes received from bridges since the start
+}
+
+// Tracker follows the state of Tor. All decisions are based on the replies of the control port,
+// the log is only a source of warnings for people.
 type Tracker struct {
 	mu        sync.Mutex
 	progress  int
 	published time.Time
-	moved     time.Time // when the connection last progressed
+	received  int64
+	heard     time.Time // when something last arrived from bridges
+	doubted   time.Time // when Doubtful last said yes
+	circuit   bool
+	reachable time.Time // when there was last a live circuit that accepts clients
+	moved     time.Time // when the connection last progressed or worked
 	warning   string
 	previous  string // previous log line without the time
 
@@ -49,27 +77,23 @@ type Tracker struct {
 	connected time.Time       // when the first bridge responded
 }
 
-var (
-	logLine      = regexp.MustCompile(`^\w{3} \d{2} [\d:.]+ \[(\w+)\] (.*)$`)
-	bootstrapped = regexp.MustCompile(`^Bootstrapped (\d+)%`)
-	bridgeKnown  = regexp.MustCompile(`^new bridge descriptor .*\((?:fresh|cached)\): \$([0-9A-F]{40})`)
-)
+var logLine = regexp.MustCompile(`^\w{3} \d{2} [\d:.]+ \[(\w+)\] (.*)$`)
 
-const uploaded = "Uploading hidden service descriptor: finished with status 200"
-
-// Tor writes these warnings on every start, they have nothing to do with the connection.
-var harmless = regexp.MustCompile(`^(Your log may contain sensitive information|Path for GeoIP)`)
+// Tor writes this warning on every start, it has nothing to do with the connection.
+var harmless = regexp.MustCompile(`^Path for GeoIP`)
 
 // Reset is called on every start of Tor.
 func (t *Tracker) Reset(now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.progress, t.published, t.moved, t.warning, t.previous = 0, time.Time{}, now, "", ""
+	t.progress, t.published, t.reachable, t.moved = 0, time.Time{}, time.Time{}, now
+	t.received, t.heard, t.doubted, t.circuit = 0, now, now, false
+	t.warning, t.previous = "", ""
 	t.known, t.connected = map[string]bool{}, time.Time{}
 }
 
 // Line processes a log line and tells whether it is worth keeping.
-func (t *Tracker) Line(line string, now time.Time) (keep bool) {
+func (t *Tracker) Line(line string) (keep bool) {
 	m := logLine.FindStringSubmatch(line)
 	if m == nil {
 		return true
@@ -78,25 +102,8 @@ func (t *Tracker) Line(line string, now time.Time) (keep bool) {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if p := bootstrapped.FindStringSubmatch(text); p != nil {
-		if n, err := strconv.Atoi(p[1]); err == nil && n > t.progress {
-			t.progress, t.moved = n, now
-		}
-		if t.connected.IsZero() && t.progress >= bridgeConnected {
-			t.connected = now
-		}
-	}
-	if b := bridgeKnown.FindStringSubmatch(text); b != nil {
-		t.known[b[1]] = true
-	}
-	if strings.Contains(text, uploaded) {
-		t.published, t.moved = now, now
-	}
 	if (level == "warn" || level == "err") && !harmless.MatchString(text) {
 		t.warning = text
-	}
-	if level == "info" || level == "debug" {
-		return false
 	}
 	// While bridges do not respond, Tor repeats the same thing dozens of times per second.
 	repeated := text == t.previous
@@ -111,15 +118,84 @@ func (t *Tracker) Warn(text string) {
 	t.warning = text
 }
 
+// Seen records what Tor replied.
+func (t *Tracker) Seen(r Report, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if r.Progress > t.progress {
+		t.progress, t.moved = r.Progress, now
+	}
+	if r.Received >= t.received+cellSize {
+		t.heard = now
+	}
+	t.received, t.circuit = r.Received, r.Circuit
+	if t.connected.IsZero() && t.progress >= bridgeConnected {
+		t.connected = now
+	}
+	if r.Circuit && r.Live && now.Sub(t.heard) <= silentAfter {
+		t.reachable = now
+		// Circuits without a published address are of no use to anyone, so they are not progress.
+		if t.fresh(now) {
+			t.moved = now
+		}
+	}
+}
+
+// Doubtful tells whether it is time to check a connection that has been silent for a while.
+func (t *Tracker) Doubtful(now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Without circuits there is nothing to doubt: the connection is certainly gone.
+	if !t.circuit || now.Sub(t.heard) < doubtAfter || now.Sub(t.doubted) < doubtAfter {
+		return false
+	}
+	t.doubted = now
+	return true
+}
+
+// Published records that a directory server accepted the address.
+func (t *Tracker) Published(now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Tor publishes the address only when all its circuits are ready.
+	t.published, t.reachable, t.moved = now, now, now
+}
+
+// Missing returns the fingerprints of the bridges about which Alive needs to know whether they responded.
+func (t *Tracker) Missing(bridges []string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.connected.IsZero() || !t.published.IsZero() {
+		return nil
+	}
+	var out []string
+	for _, b := range bridges {
+		if id := fingerprint(b); !t.known[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// BridgeKnown records that Tor has a descriptor for the bridge with this fingerprint.
+func (t *Tracker) BridgeKnown(id string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.known[id] = true
+}
+
 // State returns the state at the moment now.
 func (t *Tracker) State(now time.Time) State {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := State{Phase: Connecting, Progress: t.progress, Warning: t.warning}
+	online := !t.reachable.IsZero() && now.Sub(t.reachable) <= lostAfter
 	switch {
 	case t.progress < 100:
-	case t.fresh(now):
+	case t.fresh(now) && online:
 		s.Phase = Ready
+	case !t.published.IsZero() && !online:
+		s.Phase = Lost
 	default:
 		s.Phase = Publishing
 	}
@@ -133,12 +209,10 @@ func (t *Tracker) State(now time.Time) State {
 func (t *Tracker) Alive(bridges []string, now time.Time) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.fresh(now) || t.connected.IsZero() || now.Sub(t.connected) < aliveSettle {
+	if !t.published.IsZero() || t.connected.IsZero() || now.Sub(t.connected) < aliveSettle {
 		return nil
 	}
-	alive := slices.DeleteFunc(slices.Clone(bridges), func(b string) bool {
-		return !t.known[strings.ToUpper(strings.Fields(b)[2])]
-	})
+	alive := slices.DeleteFunc(slices.Clone(bridges), func(b string) bool { return !t.known[fingerprint(b)] })
 	if len(alive) == 0 || len(alive) == len(bridges) {
 		return nil
 	}
@@ -149,9 +223,16 @@ func (t *Tracker) Alive(bridges []string, now time.Time) []string {
 func (t *Tracker) Stuck(now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return !t.fresh(now) && now.Sub(t.moved) > stuckAfter
+	limit := stuckAfter
+	if !t.published.IsZero() {
+		limit = recoverAfter
+	}
+	return now.Sub(t.moved) > limit
 }
 
 func (t *Tracker) fresh(now time.Time) bool {
 	return !t.published.IsZero() && now.Sub(t.published) < publishExpires
 }
+
+// fingerprint returns the fingerprint of a bridge from ParseBridges.
+func fingerprint(bridge string) string { return strings.ToUpper(strings.Fields(bridge)[2]) }

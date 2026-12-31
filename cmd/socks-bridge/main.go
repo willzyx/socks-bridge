@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
-// version is set by build.sh.
+// version is set by build.sh. It changes only together with the code, unlike the version of the installer.
 var version = "0.0.0"
 
 const (

@@ -28,6 +28,9 @@
           <Component Id="Lyrebird" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A03" Win64="yes">
             <File Id="LyrebirdExe" Name="lyrebird.exe" Source="dist/tor/lyrebird.exe" KeyPath="yes"/>
           </Component>
+          <Component Id="Bridges" Guid="3E4C2B7D-58B1-4B7C-9C57-0D5E3C1F6A07" Win64="yes">
+            <File Id="BridgesTxt" Name="bridges-default.txt" Source="dist/bridges-default.txt" KeyPath="yes"/>
+          </Component>
         </Directory>
       </Directory>
 
@@ -59,6 +62,7 @@
       <ComponentRef Id="Program"/>
       <ComponentRef Id="Tor"/>
       <ComponentRef Id="Lyrebird"/>
+      <ComponentRef Id="Bridges"/>
       <ComponentRef Id="Data"/>
       <ComponentRef Id="Private"/>
       <ComponentRef Id="Shortcut"/>

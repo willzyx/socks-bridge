@@ -12,6 +12,7 @@ import (
 type paths struct {
 	exe     string // this program
 	program string // C:\Program Files\SocksBridge, Tor is next to it
+	initial string // the bridges that came with the installer, an upgrade replaces them
 
 	data   string // C:\ProgramData\SocksBridge: readable by everyone
 	status string
@@ -39,6 +40,7 @@ func findPaths() (paths, error) {
 	return paths{
 		exe:     exe,
 		program: filepath.Dir(exe),
+		initial: filepath.Join(filepath.Dir(exe), "bridges-default.txt"),
 		data:    data,
 		status:  filepath.Join(data, "status.json"),
 		private: private,

@@ -13,6 +13,8 @@ sudo apt install wixl msitools   # once
 
 The result is the `dist/socks-bridge.msi` installer. The script verifies the signature of the Tor bundle, fetches fresh bridges for Russia and runs the tests.
 
+The installer is new every time, but `socks-bridge.exe` inside it changes only together with its code: the bridges are a separate file, and the version of the program is the time of the last commit that changed the code. So the version in the program's window may be older than the one in "Settings" → "Apps". At the end the script says whether the program has changed. Uncommitted changes in the code always give a new one.
+
 The first build creates the client key in `secrets/`. **Do not lose it:** its public part is embedded in every build, and without the private part there is no way to connect to the installed programs.
 
 The program icon is built from `icon/*.svg` by `icon/build.sh`. Run it before building if you change the artwork.
@@ -60,7 +62,7 @@ Bridges get blocked over time. New ones can be sent to all installed programs at
 ./publish.sh list.txt   # your own list, one bridge per line, for example from @GetBridgesBot in Telegram
 ```
 
-The script puts the list into the `bridges` branch of this repository on GitHub, encrypted and signed with keys derived from `secrets/client.key`. The new list replaces the previous one. The programs download it directly, not through Tor: about every 6 hours, and every 15 minutes while there is no connection. They use the bridges from it together with the embedded ones and ignore lists with a wrong signature or older than the one they already have. A working connection is not interrupted, the new bridges are used the next time Tor starts.
+The script puts the list into the `bridges` branch of this repository on GitHub, encrypted and signed with keys derived from `secrets/client.key`. The new list replaces the previous one. The programs download it directly, not through Tor: about every 6 hours, and every 15 minutes while there is no connection. They use the bridges from it together with the ones from the installer and ignore lists with a wrong signature or older than the one they already have. A working connection is not interrupted, the new bridges are used the next time Tor starts.
 
 Anyone who has the installer can decrypt the list, but cannot create one.
 
@@ -68,12 +70,12 @@ Anyone who has the installer can decrypt the list, but cannot create one.
 
 | Path | What it is |
 |---|---|
-| `C:\Program Files\SocksBridge\` | the program, `tor.exe`, `lyrebird.exe` |
+| `C:\Program Files\SocksBridge\` | the program, `tor.exe`, `lyrebird.exe` and `bridges-default.txt`, the bridges from the installer. An upgrade replaces them all |
 | Start menu → "Socks Bridge" | program shortcut: a window with the status, amount of data transferred and address |
 | icon next to the clock | in color when connected; a click opens the window. Starts at Windows sign-in |
 | `C:\ProgramData\SocksBridge\status.json` | address, status, connection and traffic counters; readable by everyone |
 | `C:\ProgramData\SocksBridge\private\` | address key, `torrc`, the `socks-bridge.log` log; available to the service and administrators |
-| `C:\ProgramData\SocksBridge\private\bridges.txt` | optional: your own list of bridges instead of the embedded and the sent ones, one per line. Restart the `SocksBridge` service after replacing it |
+| `C:\ProgramData\SocksBridge\private\bridges.txt` | optional: your own list of bridges instead of the ones from the installer and the sent ones, one per line. Restart the `SocksBridge` service after replacing it |
 | `C:\ProgramData\SocksBridge\private\bridges-sent.txt` | the last list sent with `publish.sh`, as it was downloaded |
 
 ## Limitations

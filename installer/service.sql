@@ -37,7 +37,7 @@ INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES 
 -- rollback recreates the service without its SID and restart settings, it cannot read its key and the installer hangs.
 UPDATE `InstallExecuteSequence` SET `Sequence`=6501 WHERE `Action`='RemoveExistingProducts';
 INSERT INTO `InstallExecuteSequence` (`Action`, `Sequence`) VALUES ('InstallExecute', 6500);
--- "a" instead of the default "o": always replace the files. tor.exe and lyrebird.exe have no version to compare.
+-- "a" instead of the default "o": always replace the files. tor.exe, lyrebird.exe and the bridges have no version to compare.
 INSERT INTO `Property` (`Property`, `Value`) VALUES ('REINSTALLMODE', 'amus');
 
 -- After an install or upgrade show the window with the address, no longer with administrator rights.

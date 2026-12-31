@@ -247,7 +247,7 @@ func (a *app) useBridges() {
 }
 
 // loadBridges takes the list from bridges.txt if an administrator put it there, otherwise the one from the owner
-// together with the embedded one.
+// together with the one from the installer.
 func (a *app) loadBridges() ([]string, error) {
 	data, err := os.ReadFile(a.paths.bridges)
 	if err == nil {
@@ -266,7 +266,14 @@ func (a *app) loadBridges() ([]string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		a.logf("%s is not usable: %v", a.paths.sent, err)
 	}
-	return tor.ParseBridges(strings.Join(sent.Bridges, "\n") + "\n" + embeddedBridges)
+	var initial []string
+	if data, err = os.ReadFile(a.paths.initial); err == nil {
+		initial, err = tor.ParseBridges(string(data))
+	}
+	if err != nil {
+		a.logf("%s is not usable: %v", a.paths.initial, err)
+	}
+	return tor.ParseBridges(strings.Join(append(sent.Bridges, initial...), "\n"))
 }
 
 func (a *app) status(now time.Time) status.Status {

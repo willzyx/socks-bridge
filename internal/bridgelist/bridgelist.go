@@ -1,6 +1,7 @@
-// Package bridgelist describes the file with fresh bridges that the owner publishes for the installed programs.
+// Package bridgelist gets new bridges. While there is a connection, the program finds them itself, see Fresh. If that
+// has not helped, it takes the ones that the owner publishes for the installed programs, see Updater.
 //
-// The file lies in the open, so it is encrypted: published bridges get blocked quickly. And it is signed:
+// The owner's file lies in the open, so it is encrypted: published bridges get blocked quickly. And it is signed:
 // the program takes bridges only from the owner. Both keys are derived from the client key.
 package bridgelist
 
@@ -12,6 +13,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,10 +29,50 @@ const (
 
 const encryptKeySize = 32 // AES-256
 
-// List is what the owner has sent.
+// List is a list of bridges from any source.
 type List struct {
-	Date    time.Time // when the list was sealed, by the owner's clock
+	Date    time.Time // when the list was made. Zero if unknown
 	Bridges []string
+}
+
+// Merge puts the lists together, the newest first. The order matters when the same bridge is in several lists with
+// different parameters: only the first line is used. This is common with Snowflake, whose bridges are always the same.
+func Merge(lists ...List) ([]string, error) {
+	lists = slices.Clone(lists)
+	slices.SortStableFunc(lists, func(a, b List) int { return b.Date.Compare(a.Date) })
+	var all []string
+	for _, list := range lists {
+		all = append(all, list.Bridges...)
+	}
+	return tor.ParseBridges(strings.Join(all, "\n"))
+}
+
+// A list that is not from the owner is a text file: a line with the date and the bridges, one per line.
+const datePrefix = "# "
+
+// maxAhead is how far in the future a date may be: the clock of this computer may be a little slow.
+const maxAhead = 24 * time.Hour
+
+func (l List) text() string {
+	return datePrefix + l.Date.UTC().Format(time.RFC3339) + "\n" + strings.Join(l.Bridges, "\n") + "\n"
+}
+
+// Parse reads a list that is not from the owner. The date may be missing. A date in the future means that the clock
+// was wrong then or is wrong now, so it says nothing.
+func Parse(text string, now time.Time) (List, error) {
+	var list List
+	var err error
+	if list.Bridges, err = tor.ParseBridges(text); err != nil {
+		// The error quotes the bridge, and bridges must not get into the log.
+		return List{}, errors.New("the list of bridges is empty or damaged")
+	}
+	first, _, _ := strings.Cut(text, "\n")
+	if date, ok := strings.CutPrefix(strings.TrimSpace(first), datePrefix); ok {
+		if d, err := time.Parse(time.RFC3339, date); err == nil && !d.After(now.Add(maxAhead)) {
+			list.Date = d
+		}
+	}
+	return list, nil
 }
 
 // Keys returns what the program needs to open the files. It is not enough to create them.

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/windows/svc"
@@ -75,8 +76,13 @@ type app struct {
 	listener net.Listener
 	tracker  *tor.Tracker
 	runner   *tor.Runner
+	bridges  []string // all that are known now, the running Tor may have been started with others
+	custom   bool     // the bridges are from the administrator's file
+	fresh    bridgelist.Fresh
 	sent     bridgelist.Updater
 	traffic  proxy.Traffic
+
+	stopHelper atomic.Pointer[context.CancelFunc] // stops the second Tor if it is running
 
 	restart chan struct{}
 	failed  chan error
@@ -99,9 +105,12 @@ func startApp() (*app, error) {
 		settings: s,
 		log:      log,
 		tracker:  tor.NewTracker(s.Timing),
-		sent:     bridgelist.Updater{Keys: bridgeListKeys, Path: p.sent, Sources: s.BridgeSources},
-		restart:  make(chan struct{}, 1),
-		failed:   make(chan error, 1),
+		fresh: bridgelist.Fresh{Path: p.fresh, Tor: tor.Helper{
+			Dir: p.program, Torrc: p.helperTorrc, DataDir: p.helperData, Timing: s.Timing,
+		}},
+		sent:    bridgelist.Updater{Keys: bridgeListKeys, Path: p.sent, Sources: s.BridgeSources},
+		restart: make(chan struct{}, 1),
+		failed:  make(chan error, 1),
 	}
 	if settingsErr != nil {
 		a.logf("%s is not usable, ignoring it: %v", p.tuning, settingsErr)
@@ -137,8 +146,7 @@ func (a *app) start() (err error) {
 	if err := os.WriteFile(filepath.Join(clients, "owner.auth"), []byte(auth), 0o600); err != nil {
 		return err
 	}
-	bridges, err := a.loadBridges()
-	if err != nil {
+	if err := a.loadBridges(); err != nil {
 		return err
 	}
 	if a.listener, err = net.Listen("tcp4", "127.0.0.1:0"); err != nil {
@@ -148,7 +156,7 @@ func (a *app) start() (err error) {
 		DataDir:  a.paths.torData,
 		OnionDir: a.paths.onion,
 		Proxy:    a.listener.Addr().(*net.TCPAddr).AddrPort(),
-		Bridges:  bridges,
+		Bridges:  a.bridges,
 	}
 	// A configuration error will not go away by itself, so find out about it right away, not when Tor starts.
 	_, err = config.Torrc()
@@ -183,6 +191,9 @@ func (a *app) stop() {
 // the old circuits for several more minutes. "Shut down" with Windows fast startup is a sleep too.
 func (a *app) suspend() {
 	a.logf("the computer is going to sleep")
+	if stop := a.stopHelper.Load(); stop != nil {
+		(*stop)()
+	}
 	if err := tor.Halt(a.paths.torData); err != nil {
 		a.logf("failed to stop Tor before sleep: %v", err)
 	}
@@ -201,14 +212,32 @@ func (a *app) restartTor() {
 	}
 }
 
-// watchBridges looks for new bridges from the owner until ctx is canceled.
+// watchBridges looks for new bridges until ctx is canceled. While there is a connection, it keeps a supply of fresh ones.
+// If the connection is lost, Tor is started anew with them. The owner's list is the last resort, when that has not helped.
 func (a *app) watchBridges(ctx context.Context) {
-	tick := time.NewTicker(a.settings.BridgesHurry)
+	if a.custom {
+		return // new bridges would not be used anyway
+	}
+	saved, _ := a.fresh.Saved()
+	watch := bridgelist.Watch{Schedule: a.settings.Schedule}
+	tick := time.NewTicker(bridgelist.Tick)
 	defer tick.Stop()
-	var checked time.Time // when the list was last downloaded
 	var reported string
 	for {
-		if !a.ready() || time.Since(checked) >= a.settings.BridgesPeriod {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		switch watch.Next(a.ready(), saved.Date, time.Now()) {
+		case bridgelist.GetFresh:
+			if a.getFresh(ctx) {
+				saved, _ = a.fresh.Saved()
+				a.useBridges()
+			} else {
+				watch.Failed()
+			}
+		case bridgelist.AskOwner:
 			updated, err := a.sent.Update(ctx)
 			switch {
 			case ctx.Err() != nil:
@@ -220,31 +249,45 @@ func (a *app) watchBridges(ctx context.Context) {
 					a.logf("cannot get the list of bridges from the owner: %v", err)
 				}
 			default:
-				checked, reported = time.Now(), ""
+				reported = ""
 				if updated {
 					a.logf("new list of bridges from the owner")
 					a.useBridges()
 				}
 			}
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
 	}
+}
+
+// getFresh finds fresh bridges with the help of the second Tor and tells whether there are any.
+func (a *app) getFresh(ctx context.Context) bool {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	a.stopHelper.Store(&stop)
+	// It is better to connect through those that certainly work.
+	bridges := a.tracker.Responded(a.bridges)
+	if len(bridges) == 0 {
+		bridges = a.bridges
+	}
+	a.logf("looking for fresh bridges")
+	kept, checked, err := a.fresh.Update(ctx, bridges, a.ready)
+	if err != nil {
+		a.logf("%v", err)
+		return false
+	}
+	a.logf("fresh bridges: %d of %d respond and are kept", kept, checked)
+	return true
 }
 
 func (a *app) ready() bool { return a.tracker.State(time.Now()).Phase == tor.Ready }
 
 // useBridges gives Tor the lists that are in the files now.
 func (a *app) useBridges() {
-	bridges, err := a.loadBridges()
-	if err != nil {
+	if err := a.loadBridges(); err != nil {
 		a.logf("the new bridges are not usable: %v", err)
 		return
 	}
-	a.runner.SetBridges(bridges)
+	a.runner.SetBridges(a.bridges)
 	// A working connection is worth more than new bridges: they will be needed when it breaks, and then Tor is
 	// started anew anyway.
 	if !a.ready() {
@@ -252,19 +295,26 @@ func (a *app) useBridges() {
 	}
 }
 
-// loadBridges takes the list from bridges.txt if an administrator put it there, otherwise the one from the owner
-// together with the one from the installer.
-func (a *app) loadBridges() ([]string, error) {
+// loadBridges takes the list from bridges.txt if an administrator put it there. Otherwise it puts together the ones that
+// the program has found itself, the ones from the owner and the ones from the installer.
+func (a *app) loadBridges() error {
 	data, err := os.ReadFile(a.paths.bridges)
 	if err == nil {
 		var list []string
 		if list, err = tor.ParseBridges(string(data)); err == nil {
 			a.logf("bridges taken from %s: %d", a.paths.bridges, len(list))
-			return list, nil
+			a.bridges, a.custom = list, true
+			return nil
 		}
 	}
 	if !errors.Is(err, fs.ErrNotExist) {
 		a.logf("%s is not usable, ignoring it: %v", a.paths.bridges, err)
+	}
+	fresh, err := a.fresh.Saved()
+	if err == nil {
+		a.logf("using the fresh bridges found on %s: %d", fresh.Date.Local().Format(time.DateTime), len(fresh.Bridges))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		a.logf("%s is not usable: %v", a.paths.fresh, err)
 	}
 	sent, err := a.sent.Saved()
 	if err == nil {
@@ -272,14 +322,19 @@ func (a *app) loadBridges() ([]string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		a.logf("%s is not usable: %v", a.paths.sent, err)
 	}
-	var initial []string
+	var initial bridgelist.List
 	if data, err = os.ReadFile(a.paths.initial); err == nil {
-		initial, err = tor.ParseBridges(string(data))
+		initial, err = bridgelist.Parse(string(data), time.Now())
 	}
 	if err != nil {
 		a.logf("%s is not usable: %v", a.paths.initial, err)
 	}
-	return tor.ParseBridges(strings.Join(append(sent.Bridges, initial...), "\n"))
+	bridges, err := bridgelist.Merge(fresh, sent, initial)
+	if err != nil {
+		return err
+	}
+	a.bridges, a.custom = bridges, false
+	return nil
 }
 
 func (a *app) status(now time.Time) status.Status {

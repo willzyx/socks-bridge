@@ -34,14 +34,23 @@ func (s *safeBuffer) String() string {
 	return s.b.String()
 }
 
+// writeScript makes a program out of a script. While it is being written, no process may start: it would inherit the open
+// file, and Linux does not run a file that is open for writing.
+func writeScript(t *testing.T, path, body string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // startFake starts a Runner with a fake Tor: the script records every start in the starts file.
 func startFake(t *testing.T, script string, minDelay time.Duration) (dir string, r *Runner, restart chan struct{}, stop func()) {
 	t.Helper()
 	dir = t.TempDir()
 	body := "#!/bin/sh\necho $$ >> starts\n" + script
-	if err := os.WriteFile(filepath.Join(dir, "fake"), []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, filepath.Join(dir, "fake"), body)
 	r = &Runner{Dir: dir, Torrc: filepath.Join(dir, "torrc"), Config: testConfig(obfs4), Log: &safeBuffer{},
 		Tracker: NewTracker(DefaultTiming), exe: "fake", minDelay: minDelay}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -128,7 +137,7 @@ func TestRunSignalCutsPause(t *testing.T) {
 
 func TestRunRestartsStuck(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "fake"), []byte("#!/bin/sh\necho $$ >> starts\nexec sleep 60\n"), 0o700)
+	writeScript(t, filepath.Join(dir, "fake"), "#!/bin/sh\necho $$ >> starts\nexec sleep 60\n")
 	tr := NewTracker(DefaultTiming)
 	r := &Runner{Dir: dir, Torrc: filepath.Join(dir, "torrc"), Config: testConfig(webtunnel, obfs4), Log: &safeBuffer{},
 		Tracker: tr, exe: "fake", minDelay: 10 * time.Millisecond, checkPeriod: 20 * time.Millisecond}
@@ -186,9 +195,7 @@ func withControl(t *testing.T, f *fakeControl) (r *Runner, stop func()) {
 	t.Helper()
 	dir, data := t.TempDir(), t.TempDir()
 	body := "#!/bin/sh\necho $$ >> starts\nls " + data + " > found\nsleep 0.1\ncp " + f.dir + "/* " + data + "\nexec sleep 60\n"
-	if err := os.WriteFile(filepath.Join(dir, "fake"), []byte(body), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, filepath.Join(dir, "fake"), body)
 	// Left over from a Tor that was killed.
 	for _, file := range []string{controlPortFile, cookieFile} {
 		os.WriteFile(filepath.Join(data, file), []byte("PORT=127.0.0.1:1"), 0o600)

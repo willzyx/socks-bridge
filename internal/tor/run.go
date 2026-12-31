@@ -117,37 +117,20 @@ func (r *Runner) Run(ctx context.Context, restart <-chan struct{}) {
 // once starts Tor and waits for it to exit, stopping it if necessary.
 func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Config) error {
 	r.Tracker.Reset(time.Now())
+	var p *process
 	torrc, err := config.Torrc()
 	if err == nil {
-		err = os.WriteFile(r.Torrc, []byte(torrc), 0o600)
+		p, err = launch(filepath.Join(r.Dir, r.exe), r.Torrc, torrc, config.DataDir, func(s string) {
+			if r.Tracker.Line(s) {
+				fmt.Fprintln(r.Log, s)
+			}
+		})
 	}
-	if err != nil {
-		r.Tracker.Warn(err.Error())
-		return err
-	}
-	// Tor deletes these files itself, but not when it is killed. The old port may already belong to another
-	// program. And Tor will not start if it cannot replace the cookie because we are reading the old one.
-	for _, file := range []string{controlPortFile, cookieFile} {
-		os.Remove(filepath.Join(config.DataDir, file))
-	}
-	out := &lineWriter{line: func(s string) {
-		if r.Tracker.Line(s) {
-			fmt.Fprintln(r.Log, s)
-		}
-	}}
-	cmd := exec.Command(filepath.Join(r.Dir, r.exe), "-f", r.Torrc)
-	cmd.Dir = r.Dir
-	cmd.Stdout, cmd.Stderr = out, out
-	// If lyrebird outlives Tor, it must not hold the output open forever.
-	cmd.WaitDelay = 5 * time.Second
-	kill, err := startGroup(cmd)
 	if err != nil {
 		// The most likely cause: an antivirus deleted the file. This must be visible in the program's window.
 		r.Tracker.Warn(err.Error())
 		return err
 	}
-	exited := make(chan struct{})
-	go func() { cmd.Wait(); close(exited) }()
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	go func() { r.watch(watchCtx, config); close(watched) }()
@@ -158,8 +141,8 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 		phase := Connecting
 		for {
 			select {
-			case <-exited:
-				return errExited{cmd.ProcessState}
+			case <-p.exited:
+				return errExited{p.cmd.ProcessState}
 			case <-ctx.Done():
 				return ctx.Err()
 			case <-restart:
@@ -187,14 +170,51 @@ func (r *Runner) once(ctx context.Context, restart <-chan struct{}, config Confi
 			r.logf("failed to stop cleanly: %v", err)
 		} else {
 			select {
-			case <-exited:
+			case <-p.exited:
 			case <-time.After(haltTimeout):
 			}
 		}
 	}
-	kill()
-	<-exited
+	p.stop()
 	return reason
+}
+
+// process is a running Tor together with its lyrebird.
+type process struct {
+	cmd    *exec.Cmd
+	exited chan struct{} // closed when Tor exits
+	kill   func()
+}
+
+// launch writes torrc to the file at path and starts Tor with it. Every line of the output goes to the function line.
+func launch(exe, path, torrc, dataDir string, line func(string)) (*process, error) {
+	if err := os.WriteFile(path, []byte(torrc), 0o600); err != nil {
+		return nil, err
+	}
+	// Tor deletes these files itself, but not when it is killed. The old port may already belong to another
+	// program. And Tor will not start if it cannot replace the cookie because we are reading the old one.
+	for _, file := range []string{controlPortFile, cookieFile} {
+		os.Remove(filepath.Join(dataDir, file))
+	}
+	out := &lineWriter{line: line}
+	cmd := exec.Command(exe, "-f", path)
+	cmd.Dir = filepath.Dir(exe)
+	cmd.Stdout, cmd.Stderr = out, out
+	// If lyrebird outlives Tor, it must not hold the output open forever.
+	cmd.WaitDelay = 5 * time.Second
+	kill, err := startGroup(cmd)
+	if err != nil {
+		return nil, err
+	}
+	p := &process{cmd: cmd, exited: make(chan struct{}), kill: kill}
+	go func() { cmd.Wait(); close(p.exited) }()
+	return p, nil
+}
+
+// stop kills whatever is still running and waits until it is gone.
+func (p *process) stop() {
+	p.kill()
+	<-p.exited
 }
 
 // watch keeps asking Tor about its state and passes the replies to the tracker until ctx is canceled.

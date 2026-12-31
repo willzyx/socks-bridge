@@ -19,4 +19,5 @@ blob=$(git hash-object -w --stdin <<<"$sealed")
 tree=$({ git ls-tree "$root"; printf '100644 blob %s\tbridges.txt\n' "$blob"; } | git mktree)
 commit=$(git commit-tree "$tree" -p "$root" -m "Update bridges")
 git push --force origin "$commit:refs/heads/bridges"
-echo "Published. The programs will pick up the list in about 6 hours, those without a connection in 15-20 minutes"
+echo "Published. The programs that have been without a connection for 15 minutes will pick up the list in 15-20 minutes."
+echo "The rest do not need it: they find new bridges themselves and will ask for the list only if they lose the connection"

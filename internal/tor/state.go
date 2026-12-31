@@ -204,6 +204,18 @@ func (t *Tracker) BridgeKnown(id string) {
 	t.known[id] = true
 }
 
+// Responded returns those of the bridges about which it is known that they have responded since the start or shortly
+// before it.
+func (t *Tracker) Responded(bridges []string) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.responded(bridges)
+}
+
+func (t *Tracker) responded(bridges []string) []string {
+	return slices.DeleteFunc(slices.Clone(bridges), func(b string) bool { return !t.known[fingerprint(b)] })
+}
+
 // State returns the state at the moment now.
 func (t *Tracker) State(now time.Time) State {
 	t.mu.Lock()
@@ -232,7 +244,7 @@ func (t *Tracker) Alive(bridges []string, now time.Time) []string {
 	if !t.published.IsZero() || t.connected.IsZero() || now.Sub(t.connected) < t.timing.AliveSettle {
 		return nil
 	}
-	alive := slices.DeleteFunc(slices.Clone(bridges), func(b string) bool { return !t.known[fingerprint(b)] })
+	alive := t.responded(bridges)
 	if len(alive) == 0 || len(alive) == len(bridges) {
 		return nil
 	}

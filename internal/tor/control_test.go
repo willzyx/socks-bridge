@@ -180,6 +180,33 @@ func TestAsk(t *testing.T) {
 	}
 }
 
+func TestSocksAddr(t *testing.T) {
+	const command = "GETINFO net/listeners/socks"
+	f := newFakeControl(t, nil)
+	c, err := connect(context.Background(), f.dir, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	for value, want := range map[string]string{
+		`"127.0.0.1:59404"`:                 "127.0.0.1:59404",
+		`"unix:/x" "127.0.0.1:1" "[::1]:2"`: "127.0.0.1:1",
+		`"192.0.2.1:9050"`:                  "",
+		`"0.0.0.0:9050"`:                    "",
+		`garbage`:                           "",
+		``:                                  "",
+	} {
+		f.reply(command, "250-net/listeners/socks="+value+"\r\n250 OK\r\n")
+		if got, err := c.socksAddr(); got != want || (err == nil) != (want != "") {
+			t.Errorf("%s: got %q, %v, want %q", value, got, err, want)
+		}
+	}
+	f.reply(command, "552 Unrecognized key\r\n")
+	if got, err := c.socksAddr(); err == nil {
+		t.Errorf("refusal: got %q", got)
+	}
+}
+
 func TestPoll(t *testing.T) {
 	bridges := []string{webtunnel, snowflake, obfs4}
 	missing := func(id string) (string, string) {

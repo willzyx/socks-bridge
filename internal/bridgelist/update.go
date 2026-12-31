@@ -52,14 +52,19 @@ func (u Updater) Update(ctx context.Context) (updated bool, err error) {
 	if !list.Date.After(saved.Date) {
 		return false, nil
 	}
-	tmp := u.Path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(file), 0o600); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmp, u.Path); err != nil {
+	if err := replace(u.Path, file); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// replace writes the whole file at once: the computer may be switched off at any moment.
+func replace(path, text string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // fetch returns the file from the first source that has a valid one. Instead of a blocked page
@@ -89,20 +94,24 @@ func download(ctx context.Context, url string) (string, error) {
 	}
 	// Without this api.github.com replies with JSON. The other server ignores it.
 	req.Header.Set("Accept", "application/vnd.github.raw+json")
-	resp, err := http.DefaultClient.Do(req)
+	return read(http.DefaultClient, req)
+}
+
+func read(client *http.Client, req *http.Request) (string, error) {
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%s: %s", url, resp.Status)
+		return "", fmt.Errorf("%s: %s", req.URL, resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFile+1))
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", url, err)
+		return "", fmt.Errorf("%s: %w", req.URL, err)
 	}
 	if len(data) > maxFile {
-		return "", fmt.Errorf("%s: the reply is too large", url)
+		return "", fmt.Errorf("%s: the reply is too large", req.URL)
 	}
 	return string(data), nil
 }

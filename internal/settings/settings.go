@@ -21,9 +21,8 @@ import (
 
 // Settings is everything the file can change.
 type Settings struct {
-	BridgesPeriod time.Duration // how often to look for a new list of bridges from the owner while everything works
-	BridgesHurry  time.Duration // the same while there is no connection
-	BridgeSources []string      // where to download the list from
+	Schedule      bridgelist.Schedule
+	BridgeSources []string // where to download the owner's list of bridges from
 	Timing        tor.Timing
 
 	Changed []string // what the file has changed, for the log
@@ -34,8 +33,7 @@ const sourceName = "bridge_source"
 // Default returns the settings that are used without the file.
 func Default() Settings {
 	return Settings{
-		BridgesPeriod: 6 * time.Hour,
-		BridgesHurry:  15 * time.Minute,
+		Schedule:      bridgelist.DefaultSchedule,
 		BridgeSources: bridgelist.Sources,
 		Timing:        tor.DefaultTiming,
 	}
@@ -44,8 +42,10 @@ func Default() Settings {
 // delays returns the names that delays have in the file.
 func (s *Settings) delays() map[string]*time.Duration {
 	return map[string]*time.Duration{
-		"bridges_period":  &s.BridgesPeriod,
-		"bridges_hurry":   &s.BridgesHurry,
+		"fresh_after":     &s.Schedule.FreshAfter,
+		"fresh_period":    &s.Schedule.FreshPeriod,
+		"fresh_retry":     &s.Schedule.FreshRetry,
+		"bridges_hurry":   &s.Schedule.OwnerAfter,
 		"publish_expires": &s.Timing.PublishExpires,
 		"lost_after":      &s.Timing.LostAfter,
 		"doubt_after":     &s.Timing.DoubtAfter,

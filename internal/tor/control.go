@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,6 +200,25 @@ func (c *control) poll(t *Tracker, bridges []string) error {
 		t.BridgeKnown(id)
 	}
 	return nil
+}
+
+// socksAddr returns the address of the SOCKS port, which Tor has chosen itself.
+func (c *control) socksAddr() (string, error) {
+	reply, err := c.ask("GETINFO net/listeners/socks")
+	if err != nil {
+		return "", err
+	}
+	// There may be several addresses separated by spaces, each in quotes.
+	for _, quoted := range strings.Fields(strings.TrimPrefix(reply[0], "net/listeners/socks=")) {
+		text, err := strconv.Unquote(quoted)
+		if err != nil {
+			continue
+		}
+		if addr, err := netip.ParseAddrPort(text); err == nil && addr.Addr().IsLoopback() && addr.Port() != 0 {
+			return text, nil
+		}
+	}
+	return "", fmt.Errorf("Tor has no SOCKS port: %q", reply[0])
 }
 
 // bootstrapProgress gets the percentage from a line like `NOTICE BOOTSTRAP PROGRESS=45 TAG=... SUMMARY="..."`.

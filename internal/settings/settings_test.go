@@ -20,16 +20,16 @@ func load(t *testing.T, text string) (Settings, error) {
 }
 
 func TestLoad(t *testing.T) {
-	got, err := load(t, "\ufeff# for testing\r\nbridges_period = 2m\r\n\r\nrecover_after=30s\r\n"+
+	got, err := load(t, "\ufeff# for testing\r\nfresh_period = 2m\r\n\r\nrecover_after=30s\r\n"+
 		"bridge_source = http://10.0.2.2:8000/bridges.txt\r\nbridge_source = https://example.com/a?b=c\r\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := Default()
-	want.BridgesPeriod = 2 * time.Minute
+	want.Schedule.FreshPeriod = 2 * time.Minute
 	want.Timing.RecoverAfter = 30 * time.Second
 	want.BridgeSources = []string{"http://10.0.2.2:8000/bridges.txt", "https://example.com/a?b=c"}
-	want.Changed = []string{"bridges_period=2m", "recover_after=30s",
+	want.Changed = []string{"fresh_period=2m", "recover_after=30s",
 		"bridge_source=http://10.0.2.2:8000/bridges.txt", "bridge_source=https://example.com/a?b=c"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -47,7 +47,7 @@ func TestDefault(t *testing.T) {
 			t.Errorf("%s is %v", name, *delay)
 		}
 	}
-	if len(got.BridgeSources) == 0 || got.BridgesPeriod < time.Hour || got.Timing.RecoverAfter < time.Minute {
+	if len(got.BridgeSources) == 0 || got.Schedule.FreshPeriod < time.Hour || got.Schedule.OwnerAfter < 10*time.Minute || got.Timing.RecoverAfter < time.Minute {
 		t.Errorf("these look like settings for testing: %+v", got)
 	}
 }
@@ -80,7 +80,7 @@ func TestMistakes(t *testing.T) {
 		"lost_after = 5", "lost_after = 0s", "lost_after = -1m", "lost_after", "lost_after =",
 		"no_such_thing = 1m", "bridge_source = bridges.txt", "bridge_source = file:///c:/bridges.txt", "garbage",
 	} {
-		got, err := load(t, "bridges_period = 1m\n"+bad+"\n")
+		got, err := load(t, "fresh_period = 1m\n"+bad+"\n")
 		if err == nil {
 			t.Errorf("%q: accepted", bad)
 		} else if strings.Contains(err.Error(), "\n") {

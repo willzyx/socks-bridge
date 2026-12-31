@@ -36,6 +36,11 @@ func TestParseBridgesRejects(t *testing.T) {
 		"short fingerprint": strings.Replace(obfs4, "D78C", "", 1),
 		"not a parameter":   obfs4 + " garbage",
 		"comment inside":    obfs4 + " a=b#c",
+		"joins the lines":   obfs4 + ` a=b\`,
+		"zero byte":         obfs4 + " a=b\x00c",
+		"control character": obfs4 + " a=b\x1bc",
+		"not ASCII":         obfs4 + " a=b\u2028c",
+		"address zone":      strings.Replace(webtunnel, "::1]", "::1%x\"#\\]", 1),
 		"too long":          obfs4 + " x=" + strings.Repeat("y", maxBridgeArgs),
 	} {
 		if got, err := ParseBridges(text); err == nil {

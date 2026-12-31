@@ -29,19 +29,28 @@ type Config struct {
 
 // Torrc returns the contents of the configuration file.
 func (c Config) Torrc() (string, error) {
-	for _, path := range []string{c.DataDir, c.OnionDir} {
-		if path == "" || strings.ContainsAny(path, "\r\n#\"") {
-			return "", fmt.Errorf("invalid path %q", path)
-		}
+	if c.OnionDir == "" || strings.ContainsAny(c.OnionDir, "\r\n#\"") {
+		return "", fmt.Errorf("invalid path %q", c.OnionDir)
 	}
 	if !c.Proxy.Addr().IsLoopback() || c.Proxy.Port() == 0 {
 		return "", fmt.Errorf("the proxy must listen on a loopback address, not %s", c.Proxy)
 	}
-	if len(c.Bridges) == 0 {
+	// Tor has no local ports of its own and does not relay other people's traffic.
+	return torrc("0", c.DataDir, c.Bridges,
+		"HiddenServiceDir "+c.OnionDir,
+		fmt.Sprintf("HiddenServicePort %d %s", Port, c.Proxy))
+}
+
+// torrc writes everything that the main Tor and Helper have in common, and the lines of the service, if there is one.
+func torrc(socksPort, dataDir string, bridges []string, service ...string) (string, error) {
+	if dataDir == "" || strings.ContainsAny(dataDir, "\r\n#\"") {
+		return "", fmt.Errorf("invalid path %q", dataDir)
+	}
+	if len(bridges) == 0 {
 		return "", errors.New("no bridges")
 	}
 	var used []string
-	for _, b := range c.Bridges {
+	for _, b := range bridges {
 		if kind, _, _ := strings.Cut(b, " "); !slices.Contains(used, kind) {
 			used = append(used, kind)
 		}
@@ -50,22 +59,22 @@ func (c Config) Torrc() (string, error) {
 	var s strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&s, format+"\n", args...) }
 	line("# This file is created anew on every start of the service.")
-	// Tor has no local ports of its own and does not relay other people's traffic.
-	line("SocksPort 0")
+	line("SocksPort %s", socksPort)
 	line("ClientOnly 1")
 	line("AvoidDiskWrites 1")
-	line("DataDirectory %s", c.DataDir)
+	line("DataDirectory %s", dataDir)
 	// Through the control port we learn the state of Tor and stop it cleanly. The password is in DataDirectory.
 	line("ControlPort auto")
-	line("ControlPortWriteToFile %s", filepath.Join(c.DataDir, controlPortFile))
+	line("ControlPortWriteToFile %s", filepath.Join(dataDir, controlPortFile))
 	line("CookieAuthentication 1")
-	line("CookieAuthFile %s", filepath.Join(c.DataDir, cookieFile))
+	line("CookieAuthFile %s", filepath.Join(dataDir, cookieFile))
 	line("Log notice stdout")
-	line("HiddenServiceDir %s", c.OnionDir)
-	line("HiddenServicePort %d %s", Port, c.Proxy)
+	for _, s := range service {
+		line("%s", s)
+	}
 	line("UseBridges 1")
 	line("ClientTransportPlugin %s exec %s", strings.Join(used, ","), PluginExe)
-	for _, b := range c.Bridges {
+	for _, b := range bridges {
 		line("Bridge %s", b)
 	}
 	return s.String(), nil

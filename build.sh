@@ -52,7 +52,8 @@ tar -xzf "cache/$TOR_FILE" -C dist/tor --strip-components=1 tor/tor.exe
 tar -xzf "cache/$TOR_FILE" -C dist/tor --strip-components=2 tor/pluggable_transports/lyrebird.exe
 
 echo "== Bridges for Russia"
-./bridges.sh >dist/bridges-default.txt
+# The date lets the program tell which of its lists is newer.
+{ date -u '+# %FT%TZ'; ./bridges.sh; } >dist/bridges-default.txt
 
 echo "== Client key"
 [ -f secrets/client.key ] || go run ./cmd/keygen -dir secrets

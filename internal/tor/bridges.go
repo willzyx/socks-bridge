@@ -54,6 +54,10 @@ func checkBridge(fields []string) (netip.AddrPort, error) {
 	if err != nil {
 		return none, err
 	}
+	// A zone, as in fe80::1%eth0, may contain anything, and bridges do not need it.
+	if addr.Addr().Zone() != "" {
+		return none, fmt.Errorf("invalid address %q", fields[1])
+	}
 	if id, err := hex.DecodeString(fields[2]); err != nil || len(id) != 20 {
 		return none, fmt.Errorf("invalid fingerprint %q", fields[2])
 	}
@@ -62,7 +66,10 @@ func checkBridge(fields []string) (netip.AddrPort, error) {
 		if strings.Index(arg, "=") < 1 {
 			return none, fmt.Errorf("parameter %q is not in the name=value form", arg)
 		}
-		if strings.ContainsAny(arg, "#\"") {
+		// Some lists come from the network. A line in torrc must stay a single line: Tor stops reading at a zero
+		// byte, and a "\" at the end joins the next line to this one.
+		strange := func(r rune) bool { return r <= ' ' || r > '~' }
+		if strings.ContainsAny(arg, "#\"") || strings.ContainsFunc(arg, strange) || strings.HasSuffix(arg, `\`) {
 			return none, fmt.Errorf("invalid character in parameter %q", arg)
 		}
 		// Tor separates parameters with ";" and escapes ";" and "\" inside them.

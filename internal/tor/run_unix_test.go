@@ -43,7 +43,7 @@ func startFake(t *testing.T, script string, minDelay time.Duration) (dir string,
 		t.Fatal(err)
 	}
 	r = &Runner{Dir: dir, Torrc: filepath.Join(dir, "torrc"), Config: testConfig(obfs4), Log: &safeBuffer{},
-		Tracker: &Tracker{}, exe: "fake", minDelay: minDelay}
+		Tracker: NewTracker(DefaultTiming), exe: "fake", minDelay: minDelay}
 	ctx, cancel := context.WithCancel(context.Background())
 	restart = make(chan struct{}, 4)
 	done := make(chan struct{})
@@ -129,7 +129,7 @@ func TestRunSignalCutsPause(t *testing.T) {
 func TestRunRestartsStuck(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "fake"), []byte("#!/bin/sh\necho $$ >> starts\nexec sleep 60\n"), 0o700)
-	tr := &Tracker{}
+	tr := NewTracker(DefaultTiming)
 	r := &Runner{Dir: dir, Torrc: filepath.Join(dir, "torrc"), Config: testConfig(webtunnel, obfs4), Log: &safeBuffer{},
 		Tracker: tr, exe: "fake", minDelay: 10 * time.Millisecond, checkPeriod: 20 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -196,7 +196,7 @@ func withControl(t *testing.T, f *fakeControl) (r *Runner, stop func()) {
 	config := testConfig(webtunnel, obfs4)
 	config.DataDir = data
 	r = &Runner{Dir: dir, Torrc: filepath.Join(dir, "torrc"), Config: config, Log: &safeBuffer{},
-		Tracker: &Tracker{}, exe: "fake", minDelay: 10 * time.Millisecond, checkPeriod: 20 * time.Millisecond}
+		Tracker: NewTracker(DefaultTiming), exe: "fake", minDelay: 10 * time.Millisecond, checkPeriod: 20 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { r.Run(ctx, nil); close(done) }()

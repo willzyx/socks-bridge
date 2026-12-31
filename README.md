@@ -77,6 +77,7 @@ Anyone who has the installer can decrypt the list, but cannot create one.
 | `C:\ProgramData\SocksBridge\private\` | address key, `torrc`, the `socks-bridge.log` log; available to the service and administrators |
 | `C:\ProgramData\SocksBridge\private\bridges.txt` | optional: your own list of bridges instead of the ones from the installer and the sent ones, one per line. Restart the `SocksBridge` service after replacing it |
 | `C:\ProgramData\SocksBridge\private\bridges-sent.txt` | the last list sent with `publish.sh`, as it was downloaded |
+| `C:\ProgramData\SocksBridge\private\settings.txt` | optional, only for testing: shorter delays and another address of the bridge list, see `internal/settings`. Read when the service starts |
 
 ## Limitations
 

@@ -189,19 +189,19 @@ func TestPoll(t *testing.T) {
 	for _, b := range bridges {
 		f.reply(missing(fingerprint(b)))
 	}
-	var tr Tracker
+	tr := NewTracker(DefaultTiming)
 	tr.Reset(time.Now())
 	c, err := connect(context.Background(), f.dir, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.close()
-	if err := c.follow(&tr); err != nil {
+	if err := c.follow(tr); err != nil {
 		t.Fatal(err)
 	}
 	poll := func(step string, phase Phase, progress int) {
 		t.Helper()
-		if err := c.poll(&tr, bridges); err != nil {
+		if err := c.poll(tr, bridges); err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
 		if s := tr.State(time.Now()); s.Phase != phase || s.Progress != progress {

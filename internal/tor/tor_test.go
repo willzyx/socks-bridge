@@ -130,7 +130,7 @@ func TestTorrcRejects(t *testing.T) {
 func TestAlive(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	all := []string{webtunnel, snowflake, obfs4}
-	var tr Tracker
+	tr := NewTracker(DefaultTiming)
 	tr.Reset(now)
 	tr.BridgeKnown("2B280B23E1107BB62ABFC40DDCC8824814F80A72") // from the cache
 	if got := tr.Alive(all, now.Add(time.Hour)); got != nil {
@@ -156,7 +156,7 @@ func TestAlive(t *testing.T) {
 }
 
 func TestLine(t *testing.T) {
-	var tr Tracker
+	tr := NewTracker(DefaultTiming)
 	tr.Reset(time.Now())
 	line := func(s string, keep bool, warning string) {
 		t.Helper()
@@ -178,7 +178,7 @@ func TestLine(t *testing.T) {
 
 func TestDoubtful(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	var tr Tracker
+	tr := NewTracker(DefaultTiming)
 	tr.Reset(now)
 	expect := func(step string, after time.Duration, r Report, want bool) {
 		t.Helper()
@@ -200,7 +200,7 @@ func TestDoubtful(t *testing.T) {
 
 func TestTracker(t *testing.T) {
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	var tr Tracker
+	tr := NewTracker(DefaultTiming)
 	tr.Reset(now)
 
 	expect := func(step string, phase Phase, stuck bool) {
@@ -290,7 +290,7 @@ func TestTracker(t *testing.T) {
 	expect("long silence", Lost, true)
 
 	tr.Published(now)
-	pass(publishExpires, 100, true)
+	pass(DefaultTiming.PublishExpires, 100, true)
 	expect("circuits, but the publication is old", Publishing, false)
 	pass(5*time.Minute, 100, true)
 	expect("circuits, but the publication is very old", Publishing, true)
@@ -299,5 +299,25 @@ func TestTracker(t *testing.T) {
 	expect("restart", Connecting, false)
 	if p := tr.State(now).Progress; p != 0 {
 		t.Errorf("progress after the restart %d%%", p)
+	}
+}
+
+// The delays are taken from Timing: with short ones the same happens faster.
+func TestTrackerTiming(t *testing.T) {
+	timing := DefaultTiming
+	timing.LostAfter, timing.SilentAfter, timing.RecoverAfter = 2*time.Second, 2*time.Second, 10*time.Second
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	tr := NewTracker(timing)
+	tr.Reset(now)
+	tr.Seen(Report{Progress: 100, Circuit: true, Live: true, Received: 600}, now)
+	tr.Published(now)
+	if s := tr.State(now.Add(2 * time.Second)); s.Phase != Ready {
+		t.Errorf("after 2 seconds %s", s.Phase)
+	}
+	if s := tr.State(now.Add(3 * time.Second)); s.Phase != Lost {
+		t.Errorf("after 3 seconds %s", s.Phase)
+	}
+	if tr.Stuck(now.Add(10*time.Second)) || !tr.Stuck(now.Add(11*time.Second)) {
+		t.Error("Tor must be restarted after 10 seconds")
 	}
 }

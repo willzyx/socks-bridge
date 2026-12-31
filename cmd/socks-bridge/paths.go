@@ -24,6 +24,7 @@ type paths struct {
 	log     string
 	bridges string // optional file: replaces all other lists of bridges
 	sent    string // the last list of bridges from the owner, signed and encrypted
+	tuning  string // optional file with delays for testing
 }
 
 func findPaths() (paths, error) {
@@ -50,5 +51,6 @@ func findPaths() (paths, error) {
 		log:     filepath.Join(private, "socks-bridge.log"),
 		bridges: filepath.Join(private, "bridges.txt"),
 		sent:    filepath.Join(private, "bridges-sent.txt"),
+		tuning:  filepath.Join(private, "settings.txt"),
 	}, nil
 }

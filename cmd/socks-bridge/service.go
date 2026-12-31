@@ -22,6 +22,7 @@ import (
 	"socks-bridge/internal/logfile"
 	"socks-bridge/internal/onionkey"
 	"socks-bridge/internal/proxy"
+	"socks-bridge/internal/settings"
 	"socks-bridge/internal/status"
 	"socks-bridge/internal/tor"
 )
@@ -29,10 +30,6 @@ import (
 const (
 	maxLogSize  = 1 << 20
 	statusCheck = 2 * time.Second
-
-	// How often to look for a new list of bridges from the owner: while everything works and while it does not.
-	bridgesPeriod = 6 * time.Hour
-	bridgesHurry  = 15 * time.Minute
 )
 
 type service struct{}
@@ -72,6 +69,7 @@ func (service) Execute(_ []string, requests <-chan svc.ChangeRequest, changes ch
 
 type app struct {
 	paths    paths
+	settings settings.Settings
 	address  string
 	log      *logfile.File
 	listener net.Listener
@@ -95,13 +93,21 @@ func startApp() (*app, error) {
 	if err != nil {
 		return nil, err
 	}
+	s, settingsErr := settings.Load(p.tuning)
 	a := &app{
-		paths:   p,
-		log:     log,
-		tracker: &tor.Tracker{},
-		sent:    bridgelist.Updater{Keys: bridgeListKeys, Path: p.sent, Sources: bridgelist.Sources},
-		restart: make(chan struct{}, 1),
-		failed:  make(chan error, 1),
+		paths:    p,
+		settings: s,
+		log:      log,
+		tracker:  tor.NewTracker(s.Timing),
+		sent:     bridgelist.Updater{Keys: bridgeListKeys, Path: p.sent, Sources: s.BridgeSources},
+		restart:  make(chan struct{}, 1),
+		failed:   make(chan error, 1),
+	}
+	if settingsErr != nil {
+		a.logf("%s is not usable, ignoring it: %v", p.tuning, settingsErr)
+	}
+	if s.Changed != nil {
+		a.logf("TEST SETTINGS from %s: %s", p.tuning, strings.Join(s.Changed, ", "))
 	}
 	if err := a.start(); err != nil {
 		a.logf("failed to start: %v", err)
@@ -197,12 +203,12 @@ func (a *app) restartTor() {
 
 // watchBridges looks for new bridges from the owner until ctx is canceled.
 func (a *app) watchBridges(ctx context.Context) {
-	tick := time.NewTicker(bridgesHurry)
+	tick := time.NewTicker(a.settings.BridgesHurry)
 	defer tick.Stop()
 	var checked time.Time // when the list was last downloaded
 	var reported string
 	for {
-		if !a.ready() || time.Since(checked) >= bridgesPeriod {
+		if !a.ready() || time.Since(checked) >= a.settings.BridgesPeriod {
 			updated, err := a.sent.Update(ctx)
 			switch {
 			case ctx.Err() != nil:

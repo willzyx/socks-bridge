@@ -18,29 +18,44 @@ const (
 	Lost       Phase = "lost"       // was ready, but the connection is gone
 )
 
-const (
+// Timing holds the delays by which Tracker decides what is going on with Tor.
+type Timing struct {
 	// Tor republishes the address every 1-2 hours. If that has not happened for a long time, the address may not work.
-	publishExpires = 2*time.Hour + 15*time.Minute
+	PublishExpires time.Duration
 	// How long to do without circuits before saying that the connection is lost: Tor may be just replacing them.
-	lostAfter = time.Minute
+	LostAfter time.Duration
 	// After such a silence it is unclear whether the connection is alive. Usually something arrives every few
 	// seconds even without clients: bridges send padding.
-	doubtAfter = 30 * time.Second
+	DoubtAfter time.Duration
 	// After such a silence circuits do not count, even if Tor considers them ready. Snowflake keeps a dead
 	// connection open for 20 minutes, and all that time Tor suspects nothing.
-	silentAfter = time.Minute
+	SilentAfter time.Duration
+	// How long to wait for any progress before restarting Tor.
+	StuckAfter time.Duration
+	// The same after the connection is lost. Tor tries a bridge that stopped responding again only after 10 minutes
+	// or more, even if the network was gone for a minute. A restarted Tor tries at once and connects in under a minute.
+	RecoverAfter time.Duration
+	// How long to wait for the other bridges after the first one has responded.
+	AliveSettle time.Duration
+}
+
+// DefaultTiming is what everyone uses. Other values are only for testing.
+var DefaultTiming = Timing{
+	PublishExpires: 2*time.Hour + 15*time.Minute,
+	LostAfter:      time.Minute,
+	DoubtAfter:     30 * time.Second,
+	SilentAfter:    time.Minute,
+	StuckAfter:     30 * time.Minute,
+	RecoverAfter:   5 * time.Minute,
+	AliveSettle:    time.Minute,
+}
+
+const (
 	// Everything that comes from bridges consists of cells, and they are not smaller than this. Less than that is
 	// lyrebird itself refusing to connect: Tor counts these bytes too, and they come even without a network.
 	cellSize = 512
-	// How long to wait for any progress before restarting Tor.
-	stuckAfter = 30 * time.Minute
-	// The same after the connection is lost. Tor tries a bridge that stopped responding again only after 10 minutes
-	// or more, even if the network was gone for a minute. A restarted Tor tries at once and connects in under a minute.
-	recoverAfter = 5 * time.Minute
 	// At this percentage Tor has connected to some bridge for the first time (handshake_done).
 	bridgeConnected = 15
-	// How long to wait for the other bridges after that.
-	aliveSettle = time.Minute
 )
 
 // State is a snapshot of the state.
@@ -61,6 +76,8 @@ type Report struct {
 // Tracker follows the state of Tor. All decisions are based on the replies of the control port,
 // the log is only a source of warnings for people.
 type Tracker struct {
+	timing Timing
+
 	mu        sync.Mutex
 	progress  int
 	published time.Time
@@ -76,6 +93,9 @@ type Tracker struct {
 	known     map[string]bool // fingerprints of the bridges Tor has a descriptor for: a new one or a cached one
 	connected time.Time       // when the first bridge responded
 }
+
+// NewTracker returns a tracker for a Tor that has not been started yet.
+func NewTracker(timing Timing) *Tracker { return &Tracker{timing: timing} }
 
 var logLine = regexp.MustCompile(`^\w{3} \d{2} [\d:.]+ \[(\w+)\] (.*)$`)
 
@@ -132,7 +152,7 @@ func (t *Tracker) Seen(r Report, now time.Time) {
 	if t.connected.IsZero() && t.progress >= bridgeConnected {
 		t.connected = now
 	}
-	if r.Circuit && r.Live && now.Sub(t.heard) <= silentAfter {
+	if r.Circuit && r.Live && now.Sub(t.heard) <= t.timing.SilentAfter {
 		t.reachable = now
 		// Circuits without a published address are of no use to anyone, so they are not progress.
 		if t.fresh(now) {
@@ -146,7 +166,7 @@ func (t *Tracker) Doubtful(now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// Without circuits there is nothing to doubt: the connection is certainly gone.
-	if !t.circuit || now.Sub(t.heard) < doubtAfter || now.Sub(t.doubted) < doubtAfter {
+	if !t.circuit || now.Sub(t.heard) < t.timing.DoubtAfter || now.Sub(t.doubted) < t.timing.DoubtAfter {
 		return false
 	}
 	t.doubted = now
@@ -189,7 +209,7 @@ func (t *Tracker) State(now time.Time) State {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := State{Phase: Connecting, Progress: t.progress, Warning: t.warning}
-	online := !t.reachable.IsZero() && now.Sub(t.reachable) <= lostAfter
+	online := !t.reachable.IsZero() && now.Sub(t.reachable) <= t.timing.LostAfter
 	switch {
 	case t.progress < 100:
 	case t.fresh(now) && online:
@@ -209,7 +229,7 @@ func (t *Tracker) State(now time.Time) State {
 func (t *Tracker) Alive(bridges []string, now time.Time) []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.published.IsZero() || t.connected.IsZero() || now.Sub(t.connected) < aliveSettle {
+	if !t.published.IsZero() || t.connected.IsZero() || now.Sub(t.connected) < t.timing.AliveSettle {
 		return nil
 	}
 	alive := slices.DeleteFunc(slices.Clone(bridges), func(b string) bool { return !t.known[fingerprint(b)] })
@@ -223,15 +243,15 @@ func (t *Tracker) Alive(bridges []string, now time.Time) []string {
 func (t *Tracker) Stuck(now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	limit := stuckAfter
+	limit := t.timing.StuckAfter
 	if !t.published.IsZero() {
-		limit = recoverAfter
+		limit = t.timing.RecoverAfter
 	}
 	return now.Sub(t.moved) > limit
 }
 
 func (t *Tracker) fresh(now time.Time) bool {
-	return !t.published.IsZero() && now.Sub(t.published) < publishExpires
+	return !t.published.IsZero() && now.Sub(t.published) < t.timing.PublishExpires
 }
 
 // fingerprint returns the fingerprint of a bridge from ParseBridges.
